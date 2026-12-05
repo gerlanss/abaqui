@@ -1,0 +1,12 @@
+.abaqui/
+node_modules/
+generated/
+output/playwright/
+.playwright-cli/
+.sema-cache/
+/.sema/
+/AGENT_CONTEXT_PACK.json
+/SEMA_INDEX.json
+/SEMA_BRIEF.md
+*.log
+src/extensao/identidade-controlador.json

@@ -1,0 +1,22 @@
+{
+  "origens": ["./contratos"],
+  "saida": "./generated",
+  "alvos": ["typescript", "javascript"],
+  "alvoPadrao": "typescript",
+  "estruturaSaida": "modulos",
+  "framework": "base",
+  "modoEstrito": true,
+  "diretoriosSaidaPorAlvo": {
+    "typescript": "./generated/typescript",
+    "javascript": "./generated/javascript",
+    "python": "./generated/python",
+    "php": "./generated/php",
+    "dart": "./generated/dart",
+    "lua": "./generated/lua",
+    "html": "./generated/html",
+    "css": "./generated/css",
+    "dotnet": "./generated/dotnet",
+    "cpp": "./generated/cpp"
+  },
+  "convencoesGeracaoPorProjeto": "base"
+}

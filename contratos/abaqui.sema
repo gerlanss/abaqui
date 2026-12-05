@@ -1,0 +1,278 @@
+module abaqui.navegacao {
+  docs {
+    resumo: "Agente de navegador local. A escolha da aba ocorre no navegador e o acesso é revogado ao trocar de origem. O agente só recebe texto visível e controles limitados do documento atual. No painel, pedidos descritivos usam somente a leitura da aba. Interações rotineiras explicitamente pedidas são executadas ao iniciar a tarefa. Ações fora do pedido claro e cliques de envio ou efeito relevante pedem confirmação. No controlador local, a instrução tipada recebida por um canal privado já autoriza a ação. A extensão executa comandos autenticados de navegador sem mostrar outro diálogo. A ponte local aceita conexões simultâneas do Edge, do Chrome e do Brave. Cada comando de navegação exige um destino único e o cliente indica o navegador quando há várias conexões. O foco de abas não retorna o conteúdo da página. A extensão exibe o ícone do Abaqui na barra do navegador e na página de extensões. O controlador sinaliza a aba que usa e mantém nela um ponteiro visível enquanto detém o controle. O ponteiro se desloca até o alvo antes de clicar, preencher ou selecionar e permanece visível entre ações. Abas abertas pelo controlador entram no grupo Abaqui. Ao liberar uma aba, o controlador só fecha as próprias abas que ainda pertencem ao grupo ou ficaram sem grupo por indisponibilidade do navegador. A skill do Abaqui orienta o uso da CLI local para escolher o navegador, identificar a aba e executar os comandos tipados. A leitura explícita retorna dados ao cliente que a solicitou. Pausar ou cancelar impede a próxima alteração. A extensão cadastrada inicia automaticamente uma sessão temporária em memória na ponte em 127.0.0.1. A sessão não concede acesso a nenhuma aba. A inferência usa pesos instalados localmente com recursos de nuvem desativados. Texto, decisões e histórico ficam em memória."
+  }
+
+  vinculos {
+    arquivo: "src/extensao/manifest.json"
+    arquivo: "src/extensao/icones/abaqui-16.png"
+    arquivo: "src/extensao/icones/abaqui-24.png"
+    arquivo: "src/extensao/icones/abaqui-32.png"
+    arquivo: "src/extensao/icones/abaqui-48.png"
+    arquivo: "src/extensao/icones/abaqui-128.png"
+    arquivo: "src/extensao/limites.js"
+    arquivo: "src/extensao/protocolo-controle.js"
+    arquivo: "src/extensao/conexao-controle.js"
+    arquivo: "src/extensao/painel.html"
+    arquivo: "src/extensao/painel.css"
+    arquivo: "src/extensao/painel.js"
+    arquivo: "src/extensao/pagina.js"
+    arquivo: "src/agente/iniciar.js"
+    arquivo: "skills/abaqui/SKILL.md"
+    arquivo: "src/demo/index.html"
+    arquivo: "src/demo/painel.js"
+  }
+
+  task vincular_aba {
+    input {
+      abaId: Inteiro required
+      origem: Texto required
+    }
+    output {
+      vinculo: Texto
+    }
+    rules {
+      abaId deve_ser escolhido_no_navegador
+      origem deve_ser HTTP_ou_HTTPS
+    }
+    impl {
+      js: fundo.vincularAba
+    }
+    vinculos {
+      arquivo: "src/extensao/fundo.js"
+      simbolo: fundo.vincularAba
+    }
+    guarantees {
+      vinculo existe
+    }
+  }
+
+  task ler_aba {
+    input {
+      vinculo: Texto required
+    }
+    output {
+      texto: Texto
+      controles: Lista<Texto>
+    }
+    rules {
+      vinculo deve_ser ativo_na_origem_autorizada
+    }
+    impl {
+      js: aba.lerAba
+    }
+    vinculos {
+      arquivo: "src/extensao/aba.js"
+      simbolo: aba.lerAba
+    }
+    guarantees {
+      texto existe
+      controles existe
+    }
+  }
+
+  task executar_tarefa {
+    input {
+      pedido: Texto required
+      vinculo: Texto required
+    }
+    output {
+      resposta: Texto
+    }
+    rules {
+      pedido deve_ser preenchido
+      vinculo deve_ser ativo
+    }
+    impl {
+      js: roteiro.executarTarefa
+    }
+    vinculos {
+      arquivo: "src/extensao/roteiro.js"
+      simbolo: roteiro.executarTarefa
+    }
+    guarantees {
+      resposta existe
+    }
+  }
+
+  task servir_ponte {
+    input {
+      porta: Inteiro required
+      origem: Texto required
+    }
+    output {
+      pronta: Booleano
+    }
+    rules {
+      porta deve_ser vinculada_ao_loopback
+      origem deve_ser da_extensao_esperada
+    }
+    impl {
+      js: ponte.criarServidor
+    }
+    vinculos {
+      arquivo: "src/agente/ponte.js"
+      simbolo: ponte.criarServidor
+    }
+    guarantees {
+      pronta == verdadeiro
+    }
+  }
+
+  task planejar_passo {
+    input {
+      pedido: Texto required
+      observacao: Texto required
+      modelo: Texto required
+    }
+    output {
+      acao: Texto
+    }
+    rules {
+      pedido deve_ser preenchido
+      modelo deve_ser instalado_localmente
+    }
+    impl {
+      js: modelo.planejar
+    }
+    vinculos {
+      arquivo: "src/agente/modelo.js"
+      simbolo: modelo.planejar
+    }
+    guarantees {
+      acao existe
+    }
+  }
+
+  task receber_comando_local {
+    input {
+      comando: Texto required
+    }
+    output {
+      resultado: Texto
+    }
+    rules {
+      comando deve_ser enviado_pelo_canal_local
+    }
+    impl {
+      js: controle.criarControle
+    }
+    vinculos {
+      arquivo: "src/agente/controle.js"
+      simbolo: controle.criarControle
+    }
+    guarantees {
+      resultado existe
+    }
+  }
+
+  task operar_navegador {
+    input {
+      comando: Texto required
+    }
+    output {
+      resultado: Texto
+    }
+    rules {
+      comando deve_ser tipado_pelo_controlador
+    }
+    impl {
+      js: controlador.executarComando
+    }
+    vinculos {
+      arquivo: "src/extensao/controlador.js"
+      simbolo: controlador.executarComando
+    }
+    guarantees {
+      resultado existe
+    }
+  }
+
+  task invocar_controlador {
+    input {
+      comando: Texto required
+    }
+    output {
+      resultado: Texto
+    }
+    rules {
+      comando deve_ser preenchido
+    }
+    impl {
+      js: cli.rodarControle
+    }
+    vinculos {
+      arquivo: "src/agente/cli.js"
+      simbolo: cli.rodarControle
+    }
+    guarantees {
+      resultado existe
+    }
+  }
+
+  task indicar_aba_controlada {
+    input {
+      abaId: Inteiro required
+    }
+    output {
+      indicada: Booleano
+    }
+    rules {
+      abaId deve_ser uma_aba_web_acessivel
+    }
+    impl {
+      js: src.extensao.abas_controle.marcarControle
+    }
+    vinculos {
+      arquivo: "src/extensao/abasControle.js"
+      simbolo: src.extensao.abas_controle.marcarControle
+    }
+    guarantees {
+      indicada == verdadeiro
+    }
+  }
+
+  task organizar_aba_aberta {
+    input {
+      abaId: Inteiro required
+    }
+    output {
+      grupo: Inteiro
+    }
+    rules {
+      abaId deve_ser criada_pelo_controlador
+    }
+    impl {
+      js: src.extensao.abas_controle.organizarAba
+    }
+    vinculos {
+      arquivo: "src/extensao/abasControle.js"
+      simbolo: src.extensao.abas_controle.organizarAba
+    }
+    guarantees {
+      grupo existe
+    }
+  }
+
+  task liberar_aba {
+    input {
+      abaId: Inteiro required
+    }
+    output {
+      fechada: Booleano
+    }
+    rules {
+      abaId deve_ser uma_aba_controlada_ou_informada
+    }
+    impl {
+      js: src.extensao.abas_controle.liberarAba
+    }
+    vinculos {
+      arquivo: "src/extensao/abasControle.js"
+      simbolo: src.extensao.abas_controle.liberarAba
+    }
+    guarantees {
+      fechada existe
+    }
+  }
+}

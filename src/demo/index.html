@@ -1,0 +1,40 @@
+<!doctype html>
+<!--
+SEMA-GOVERNED: contratos/abaqui.sema
+Descrição: Mostra um relatório fictício para testar a navegação local.
+-->
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Relatório de pedidos</title>
+  <script type="module" src="/demo.js"></script>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; background: #f7f8f5; color: #182823; font: 16px/1.55 system-ui, sans-serif; }
+    main { max-width: 42rem; margin: 8vh auto; padding: 24px; }
+    h1 { font-size: clamp(1.9rem, 5vw, 2.7rem); letter-spacing: -.04em; margin: 0; }
+    .painel { margin-block: 20px; padding: 18px; border-radius: 12px; border: 1px solid #dbe4dd; background: white; }
+    label { font-weight: 650; }
+    select { font: inherit; margin-inline-start: 8px; padding: 6px; }
+    output { font-size: 1.25rem; font-weight: 650; }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>Relatório de pedidos</h1>
+      <p>Dados fictícios para testar o Abaqui.</p>
+    </header>
+    <section class="painel" aria-label="Total do período">
+      <label for="mes">Mês do relatório</label>
+      <select id="mes">
+        <option selected>Outubro</option>
+        <option>Novembro</option>
+        <option>Dezembro</option>
+      </select>
+      <p><output id="total" aria-live="polite">Outubro · Total de R$ 1.480,00</output></p>
+    </section>
+  </main>
+</body>
+</html>
