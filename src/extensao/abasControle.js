@@ -7,6 +7,7 @@ const chaveEstado = "abaquiAbasControlador";
 const semGrupo = -1;
 let controlada = null;
 let posicaoPonteiro = null;
+let filaSinalizacao = Promise.resolve();
 const abertas = new Map();
 const grupos = new Map();
 
@@ -25,17 +26,35 @@ function salvar() {
   });
 }
 
-async function sinalizar(id, ativo) {
+async function limparIndicador(id) {
   const aba = await chrome.tabs.get(id).catch(() => null);
-  if (!aba || ativo !== (controlada === id)) return;
-  const url = urlWeb(aba.url);
-  const operacoes = [
-    chrome.action.setBadgeText({ tabId: id, text: ativo ? "ON" : "" }),
-    chrome.action.setTitle({ tabId: id, title: ativo ? "Abaqui · Controlando esta aba" : "Abaqui · Vincular esta aba" })
-  ];
-  if (ativo) operacoes.push(chrome.action.setBadgeBackgroundColor({ tabId: id, color: "#17765e" }));
-  if (url) operacoes.push(marcarNaPagina({ abaId: id, origem: url.origin }, ativo, ativo ? posicaoPonteiro : null));
-  await Promise.allSettled(operacoes);
+  const url = urlWeb(aba?.url);
+  if (!url) return;
+  const resultado = await marcarNaPagina({ abaId: id, origem: url.origin }, false);
+  if (resultado.indicada !== false) throw new Error("O indicador ainda aparece nesta aba.");
+}
+
+function sinalizar(id, conferirLimpeza = false) {
+  const execucao = filaSinalizacao.then(async () => {
+    const aba = await chrome.tabs.get(id).catch(() => null);
+    if (!aba) return;
+    const ativo = controlada === id;
+    const url = urlWeb(aba.url);
+    const pagina = url ? marcarNaPagina({ abaId: id, origem: url.origin }, ativo, posicaoPonteiro) : null;
+    const operacoes = [
+      pagina,
+      chrome.action.setBadgeText({ tabId: id, text: ativo ? "ON" : "" }),
+      chrome.action.setTitle({ tabId: id, title: ativo ? "Abaqui · Controlando esta aba" : "Abaqui · Mostrar conexão" })
+    ];
+    if (ativo) operacoes.push(chrome.action.setBadgeBackgroundColor({ tabId: id, color: "#17765e" }));
+    const [resultado] = await Promise.allSettled(operacoes);
+    if (conferirLimpeza && !ativo && url &&
+        (resultado.status !== "fulfilled" || resultado.value.indicada !== false)) {
+      await limparIndicador(id);
+    }
+  });
+  filaSinalizacao = execucao.catch(() => {});
+  return execucao;
 }
 
 export async function marcarControle(aba) {
@@ -46,8 +65,8 @@ export async function marcarControle(aba) {
     posicaoPonteiro = null;
     await salvar();
   }
-  if (anterior !== null && anterior !== controlada) await sinalizar(anterior, false);
-  await sinalizar(aba.id, true);
+  if (anterior !== null && anterior !== controlada) await sinalizar(anterior);
+  await sinalizar(aba.id);
   return { indicada: true };
 }
 
@@ -64,7 +83,7 @@ export async function desmarcarControle() {
   controlada = null;
   posicaoPonteiro = null;
   await salvar();
-  await sinalizar(anterior, false);
+  await sinalizar(anterior);
 }
 
 export async function organizarAba(aba) {
@@ -95,13 +114,23 @@ export async function situacaoAba(aba) {
   };
 }
 
-export async function liberarAba(abaId) {
+export async function abaEmControle() {
+  await pronto;
+  const id = controlada;
+  if (id === null) return null;
+  const aba = await chrome.tabs.get(id).catch(() => null);
+  if (!aba || id !== controlada) return null;
+  const origem = urlWeb(aba.url)?.origin ?? "";
+  return { id, titulo: aba.title?.slice(0, 140) || origem || "Aba em navegação", origem };
+}
+
+export async function liberarAba(abaId, manterAberta = false) {
   await pronto;
   const id = abaId ?? controlada;
   if (id === null) throw new Error("Informe a aba que deseja liberar.");
   const aba = await chrome.tabs.get(id).catch(() => null);
   const grupo = abertas.get(id);
-  const fechar = Boolean(aba && grupo !== undefined && aba.groupId === grupo && urlWeb(aba.url ?? aba.pendingUrl));
+  const fechar = !manterAberta && Boolean(aba && grupo !== undefined && aba.groupId === grupo && urlWeb(aba.url ?? aba.pendingUrl));
   if (fechar) await chrome.tabs.remove(id);
   abertas.delete(id);
   const desmarcar = controlada === id;
@@ -110,14 +139,14 @@ export async function liberarAba(abaId) {
     posicaoPonteiro = null;
   }
   await salvar();
-  if (desmarcar && !fechar) await sinalizar(id, false);
+  if (!fechar && aba) await sinalizar(id, true);
   return { aba: id, fechada: fechar };
 }
 
 chrome.tabs.onUpdated.addListener(async (id, mudanca) => {
   if (!mudanca.url && mudanca.status !== "complete") return;
   await pronto;
-  if (controlada === id) await sinalizar(id, true);
+  if (controlada === id) await sinalizar(id);
 });
 
 chrome.tabs.onRemoved.addListener(async id => {

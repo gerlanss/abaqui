@@ -6,8 +6,11 @@ import { createServer } from "node:net";
 import { userInfo } from "node:os";
 import { fileURLToPath } from "node:url";
 import { WebSocket, WebSocketServer } from "ws";
-import { HOST_LOCAL } from "../extensao/limites.js";
-import { ARQUIVO_IDENTIDADE, CAMINHO_CONTROLE, NAVEGADORES, validarComando } from "../extensao/protocolo-controle.js";
+import { HOST_LOCAL, LIMITE_CAPTURA_BASE64 } from "../extensao/limites.js";
+import {
+  ARQUIVO_IDENTIDADE, CAMINHO_CONTROLE, LIMITE_BYTES_RESULTADOS, LIMITE_RESULTADOS,
+  NAVEGADORES, VALIDADE_RESULTADO, identificadorValido, validarComando
+} from "../extensao/protocolo-controle.js";
 
 const raiz = fileURLToPath(new URL("../../", import.meta.url)).toLowerCase();
 const nome = createHash("sha256").update(userInfo().username.toLowerCase() + ":" + raiz).digest("hex").slice(0, 20);
@@ -15,7 +18,6 @@ export const ENDERECO_CONTROLE = "\\\\.\\pipe\\abaqui-" + nome;
 export const IDENTIDADE_CONTROLE = new URL("../extensao/" + ARQUIVO_IDENTIDADE, import.meta.url);
 
 const limiteMensagem = 65536;
-const tempoResposta = 18000;
 
 function erroTexto(erro) {
   return String(erro?.message ?? erro).slice(0, 300);
@@ -23,43 +25,114 @@ function erroTexto(erro) {
 
 export function criarControle({
   endereco = ENDERECO_CONTROLE,
-  identidade = IDENTIDADE_CONTROLE
+  identidade = IDENTIDADE_CONTROLE,
+  tempoResposta = 18000
 } = {}) {
   const chave = randomBytes(32).toString("base64url");
-  const automacao = new WebSocketServer({ noServer: true, maxPayload: limiteMensagem });
+  const automacao = new WebSocketServer({ noServer: true, maxPayload: LIMITE_CAPTURA_BASE64 + limiteMensagem });
   const navegadoresAtivos = new Map();
-  const aguardando = new Map();
+  const operacoes = new Map();
   const clientesIpc = new Set();
+  let bytesResultados = 0;
 
-  function concluir(id, socket, resposta) {
-    const pendente = aguardando.get(id);
-    if (!pendente || pendente.socket !== socket) return;
-    aguardando.delete(id);
-    clearTimeout(pendente.timer);
-    pendente.resolver(resposta);
+  function limparOperacoes(vagas = 0) {
+    const agora = Date.now();
+    for (const [id, registro] of operacoes) {
+      if (registro.estado === "pendente") continue;
+      if (registro.ate > agora && operacoes.size + vagas <= LIMITE_RESULTADOS && bytesResultados <= LIMITE_BYTES_RESULTADOS) continue;
+      operacoes.delete(id);
+      bytesResultados -= registro.tamanho;
+    }
+  }
+  const limpeza = setInterval(limparOperacoes, 30000).unref();
+
+  function dadosOperacao(registro) {
+    return { ...registro.dados, estado: registro.estado };
   }
 
-  function encaminhar(entrada) {
+  function responder(registro, resposta) {
+    clearTimeout(registro.timer);
+    registro.resolver?.(resposta);
+    registro.timer = undefined;
+    registro.resolver = undefined;
+  }
+
+  function interromper(registro, erro) {
+    if (registro.estado !== "pendente") return;
+    registro.estado = "indeterminada";
+    registro.resposta = { erro };
+    registro.ate = Date.now() + VALIDADE_RESULTADO;
+    responder(registro, { erro, pendencia: dadosOperacao(registro) });
+  }
+
+  function concluir(registro, mensagem, tamanho) {
+    const erro = typeof mensagem.erro === "string" && mensagem.erro.slice(0, 300);
+    const { resultado } = mensagem;
+    if (!erro && (!resultado || typeof resultado !== "object" || Array.isArray(resultado))) {
+      interromper(registro, "A extensão devolveu uma confirmação inválida.");
+      return;
+    }
+    const resposta = erro ? { erro } : { resultado };
+    registro.estado = erro ? "erro" : "concluida";
+    registro.resposta = resposta;
+    registro.ate = Date.now() + VALIDADE_RESULTADO;
+    registro.tamanho = tamanho;
+    registro.socket = undefined;
+    registro.sessao = undefined;
+    bytesResultados += tamanho;
+    responder(registro, resposta);
+    operacoes.delete(registro.dados.id);
+    operacoes.set(registro.dados.id, registro);
+    limparOperacoes();
+  }
+
+  function receberResultado(socket, mensagem, tamanho) {
+    if (!identificadorValido(mensagem.id)) return;
+    const origem = navegadoresAtivos.get(socket);
+    const registro = operacoes.get(mensagem.id);
+    const mesmaSessao = registro?.sessao && registro.sessao === origem.sessao && registro.dados.navegador === origem.nome;
+    if (registro && (registro.socket === socket || mesmaSessao) && ["pendente", "indeterminada"].includes(registro.estado)) {
+      concluir(registro, mensagem, tamanho);
+    }
+    if (origem.sessao) {
+      socket.send(JSON.stringify({ tipo: "recebido", id: mensagem.id }));
+    }
+  }
+
+  function encaminhar(entrada, idCliente) {
     const comando = validarComando(entrada);
-    const destinos = [...navegadoresAtivos].filter(([ws, nome]) => ws.readyState === WebSocket.OPEN &&
+    if (comando.operacao === "consultar") {
+      limparOperacoes();
+      const registro = operacoes.get(comando.id);
+      return { resultado: registro ? { ...dadosOperacao(registro), ...registro.resposta } : { id: comando.id, estado: "desconhecida" } };
+    }
+    const destinos = [...navegadoresAtivos].filter(([ws, { nome }]) => ws.readyState === WebSocket.OPEN &&
       (!comando.navegador || comando.navegador === nome));
     if (comando.operacao === "estado") {
-      return { conectados: destinos.map(([, nome]) => nome) };
+      return { conectados: destinos.map(([, { nome }]) => nome) };
     }
     if (!destinos.length) throw new Error("A extensão atualizada ainda não conectou a esse navegador.");
     if (destinos.length > 1) {
-      const nomes = new Set(destinos.map(([, nome]) => nome));
+      const nomes = new Set(destinos.map(([, { nome }]) => nome));
       if (nomes.size > 1) throw new Error("Há mais de um navegador conectado. Escolha o destino com --navegador.");
       throw new Error("Há mais de um perfil deste navegador conectado. Deixe aberto o perfil que deseja usar.");
     }
-    const [socket] = destinos[0];
-    const id = randomUUID();
+    if (idCliente !== undefined && !identificadorValido(idCliente)) throw new Error("Identificador de operação inválido.");
+    limparOperacoes();
+    const id = idCliente?.toLowerCase() ?? randomUUID();
+    if (operacoes.has(id)) throw new Error("Identificador de operação já utilizado. Consulte o resultado com consultar --id " + id + ".");
+    limparOperacoes(1);
+    if (operacoes.size >= LIMITE_RESULTADOS) throw new Error("O Abaqui tem muitas operações aguardando confirmação.");
+    const [socket, { nome, sessao }] = destinos[0];
     const ate = Date.now() + tempoResposta;
     return new Promise(resolver => {
-      const timer = setTimeout(() => concluir(id, socket, { erro: "O navegador não confirmou a execução a tempo." }), tempoResposta);
-      aguardando.set(id, { socket, resolver, timer });
+      const dados = { id, operacao: comando.operacao, navegador: nome };
+      if (comando.aba !== undefined) dados.aba = comando.aba;
+      const registro = { dados, socket, sessao, estado: "pendente", tamanho: 0, resolver };
+      registro.timer = setTimeout(() => interromper(registro, "O navegador não confirmou a execução a tempo."), tempoResposta);
+      operacoes.set(id, registro);
       socket.send(JSON.stringify({ tipo: "comando", id, ate, comando }), erro => {
-        if (erro) concluir(id, socket, { erro: "O navegador se desconectou durante o envio." });
+        if (erro) interromper(registro, "O navegador se desconectou durante o envio.");
       });
     });
   }
@@ -80,7 +153,7 @@ export function criarControle({
       try {
         const pedido = JSON.parse(texto.slice(0, fim));
         if (!identidadeValida(pedido?.chave)) throw new Error("O cliente local não pertence a esta sessão do Abaqui.");
-        const resultado = await encaminhar(pedido.comando);
+        const resultado = await encaminhar(pedido.comando, pedido.id);
         if (!socket.destroyed) socket.end(JSON.stringify(resultado) + "\n");
       } catch (erro) {
         if (!socket.destroyed) socket.end(JSON.stringify({ erro: erroTexto(erro) }) + "\n");
@@ -95,11 +168,13 @@ export function criarControle({
   }
 
   function autenticar(socket, mensagem) {
-    if (mensagem?.tipo !== "inicio" || !identidadeValida(mensagem.chave) || !NAVEGADORES.includes(mensagem.navegador)) {
+    if (mensagem?.tipo !== "inicio" || !identidadeValida(mensagem.chave) || !NAVEGADORES.includes(mensagem.navegador) ||
+        (mensagem.sessao !== undefined && !identificadorValido(mensagem.sessao))) {
       socket.close(1008, "Identidade local inválida");
       return;
     }
-    navegadoresAtivos.set(socket, mensagem.navegador);
+    navegadoresAtivos.set(socket, { nome: mensagem.navegador, sessao: mensagem.sessao });
+    socket.send(JSON.stringify({ tipo: "conectado", recuperacao: mensagem.sessao ? true : undefined }));
   }
 
   automacao.on("connection", socket => {
@@ -114,17 +189,17 @@ export function criarControle({
         clearTimeout(limite);
         autenticar(socket, mensagem);
       } else if (mensagem?.tipo === "resultado") {
-        const resposta = typeof mensagem.erro === "string"
-          ? { erro: mensagem.erro.slice(0, 300) }
-          : { resultado: mensagem.resultado };
-        concluir(mensagem.id, socket, resposta);
+        limparOperacoes();
+        receberResultado(socket, mensagem, dados.length);
       }
     });
     socket.once("close", () => {
       clearTimeout(limite);
       navegadoresAtivos.delete(socket);
-      for (const [id, pendente] of aguardando) {
-        if (pendente.socket === socket) concluir(id, socket, { erro: "A extensão se desconectou antes de confirmar a execução." });
+      for (const registro of operacoes.values()) {
+        if (registro.socket !== socket) continue;
+        interromper(registro, "A extensão se desconectou antes de confirmar a execução.");
+        registro.socket = undefined;
       }
     });
   });
@@ -153,6 +228,7 @@ export function criarControle({
       await writeFile(identidade, JSON.stringify({ chave }), { mode: 0o600 });
     },
     async encerrar() {
+      clearInterval(limpeza);
       for (const socket of automacao.clients) socket.terminate();
       for (const socket of clientesIpc) socket.destroy();
       automacao.close();

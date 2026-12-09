@@ -9,7 +9,7 @@ Execute os comandos na raiz do projeto Abaqui. O caminho usado nesta instalaçã
 
 ## Conectar os navegadores
 
-Na raiz do projeto, `npm ci` instala as dependências na primeira instalação. Para usar o modelo local no painel, rode `npm run preparar` uma vez e deixe `npm start` em execução. Para usar só a extensão com a CLI ou uma IA externa ao painel, inicie `node src/agente/iniciar.js --controlador`.
+Na raiz do projeto, rode `npm ci` na primeira instalação e deixe `npm start` em execução. Envie as tarefas no Codex ou no assistente conectado. O painel do navegador mostra o estado da ponte e da aba em uso.
 
 Uma única instância atende Edge, Chrome e Brave. Em cada navegador desejado, abra `edge://extensions`, `chrome://extensions` ou `brave://extensions`, habilite o modo do desenvolvedor e carregue a mesma pasta `src/extensao` sem compactação. Use **Recarregar** no cartão do Abaqui para aplicar atualizações. A conexão é automática enquanto o agente está ativo. Confira com `node src/agente/cli.js estado`.
 
@@ -32,7 +32,9 @@ node src/agente/cli.js clicar --aba ID --leitura UUID --controle N --navegador e
 
 Para resumir matérias, abra as páginas pedidas, verifique o endereço final e leia o corpo antes de resumir. Linke as páginas que efetivamente leu.
 
-O selo **ON** e o ponteiro indicam a aba em controle. Use `liberar --aba ID` ao devolver o controle ou encerrar uma aba auxiliar. O comando fecha as abas criadas e ainda acompanhadas pelo Abaqui. Em abas do usuário, retira o indicador. Deixe aberta a aba pedida quando o usuário quiser acompanhar ou voltar a ela.
+## Devolver a aba ao concluir
+
+Ao concluir ou interromper a tarefa, devolva o controle de cada aba usada, no mesmo navegador. Faça isso antes da resposta final, inclusive quando a tarefa for só de leitura. Use `devolver --aba ID --navegador edge`, ajustando o navegador ao pedido. A aba fica aberta e o Abaqui retira o ponteiro e o selo **ON**. Para encerrar uma aba auxiliar criada pelo Abaqui, use `liberar --aba ID` com o navegador escolhido.
 
 ## Restabelecer a conexão
 

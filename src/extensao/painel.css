@@ -1,6 +1,6 @@
 /*
 SEMA-GOVERNED: contratos/abaqui.sema
-Descrição: Estiliza o painel lateral e seus estados em telas estreitas.
+Descrição: Estiliza o status da ponte em telas estreitas.
 */
 :root {
   color-scheme: light;
@@ -11,97 +11,65 @@ Descrição: Estiliza o painel lateral e seus estados em telas estreitas.
   --borda: #dbe4dd;
   --cartao: #fff;
   --acento: #194d3c;
-  --apoio: #ecf4ee;
 }
 
 *, *::before, *::after { box-sizing: border-box; }
+[hidden] { display: none !important; }
 
 body {
   margin: 0;
-  min-block-size: 100vh;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-  padding: 18px 16px 16px;
+  padding: 18px 16px;
   color: var(--texto);
   background: var(--fundo);
 }
 
-[hidden] { display: none !important; }
 h1, h2, p { margin: 0; }
 h1 { font-size: 1.55rem; letter-spacing: -.045em; }
 h2 { font-size: 1rem; line-height: 1.3; overflow-wrap: anywhere; }
 
-.cabecalho, .aba, .acoes {
+.cabecalho {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 8px;
+  margin-bottom: 14px;
 }
 
-.cabecalho { justify-content: space-between; }
 .sinal { display: inline-flex; align-items: center; gap: 6px; font-size: .86rem; color: var(--suave); }
-.sinal::before { content: ""; inline-size: 7px; block-size: 7px; border-radius: 50%; background: #929992; }
+.sinal::before { content: ""; inline-size: 7px; block-size: 7px; flex-shrink: 0; border-radius: 50%; background: #929992; }
 .sinal[data-ligado="true"]::before { background: #358762; }
-.aba { align-items: flex-start; justify-content: space-between; background: var(--cartao); }
-.aba > div { min-inline-size: 0; }
-.aba, #confirmacao { border: 1px solid var(--borda); border-radius: 11px; padding: 12px; }
-.rotulo { font-size: .78rem; font-weight: 650; color: var(--suave); margin-bottom: 4px; }
-#origem-aba, .origem { color: var(--suave); font-size: .85rem; overflow-wrap: anywhere; margin-top: 4px; }
-form { display: grid; gap: 6px; }
-label { font-weight: 630; font-size: .9rem; }
 
-textarea, button {
-  font: inherit;
-  border-radius: 7px;
-}
-
-textarea {
-  padding: 8px 10px;
-  min-inline-size: 0;
-  inline-size: 100%;
-  color: var(--texto);
-  border: 1px solid #aab8ae;
+.aba {
+  display: grid;
+  justify-items: start;
+  gap: 12px;
   background: var(--cartao);
+  border: 1px solid var(--borda);
+  border-radius: 11px;
+  padding: 12px;
 }
 
-textarea { resize: vertical; }
+.aba > div { min-inline-size: 0; }
+.rotulo { font-size: .78rem; font-weight: 650; color: var(--suave); margin-bottom: 4px; }
+#origem-aba, #estado { color: var(--suave); font-size: .88rem; overflow-wrap: anywhere; }
+#origem-aba { margin-top: 4px; }
+#estado { margin-top: 10px; }
+
 button {
-  flex-shrink: 0;
   border: 1px solid transparent;
+  border-radius: 7px;
   padding: 7px 11px;
   background: var(--acento);
   color: white;
+  font: inherit;
   font-weight: 620;
   cursor: pointer;
 }
 
 button:hover:not(:disabled) { filter: brightness(.9); }
-button:disabled, textarea:disabled { opacity: .63; cursor: default; }
-button:focus-visible, textarea:focus-visible {
-  outline: 2px solid #377455;
-  outline-offset: 2px;
-}
-
-.discreto { background: transparent; color: var(--acento); border-color: var(--borda); }
-.acoes { flex-wrap: wrap; }
-main { min-inline-size: 0; flex: 1; display: grid; align-content: start; gap: 10px; }
-#estado { color: var(--suave); font-size: .88rem; }
-#historico { list-style: none; margin: 0; padding: 0; display: grid; gap: 7px; }
-#historico li {
-  padding: 9px 11px;
-  background: var(--cartao);
-  border: 1px solid var(--borda);
-  border-radius: 9px;
-  overflow-wrap: anywhere;
-  white-space: pre-wrap;
-}
-#historico li[data-tipo="pedido"] { background: var(--apoio); font-weight: 620; }
-#historico li[data-tipo="erro"] { color: #8d2d2d; }
-#confirmacao { background: #fff7e8; border-color: #d9c39a; overflow-wrap: anywhere; }
-#confirmacao .acoes { margin-top: 10px; }
-#tarefa { border-top: 1px solid var(--borda); padding-top: 12px; }
+button:disabled { opacity: .63; cursor: default; }
+button:focus-visible { outline: 2px solid #377455; outline-offset: 2px; }
 
 @media (max-width: 300px) {
   body { padding-inline: 10px; }
-  .aba { align-items: stretch; flex-direction: column; }
 }

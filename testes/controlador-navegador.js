@@ -171,6 +171,117 @@ try {
   await principal.waitForFunction(() => window.scrollY > 0);
   assert.deepEqual(await posicaoPonteiro(), depoisClique);
 
+  await principal.evaluate(() => {
+    const externo = document.createElement("section");
+    externo.id = "painel-externo-teste";
+    externo.setAttribute("aria-label", "Editor de teste");
+    externo.style.cssText = "position:fixed;top:100px;right:20px;width:250px;height:190px;overflow:auto";
+    externo.innerHTML = '<h2 id="titulo-interno">Opções do editor</h2><div id="painel-interno-teste" aria-labelledby="titulo-interno" style="height:80px;overflow-y:auto"><div style="height:400px"></div></div><div style="height:320px"></div>';
+    document.body.append(externo);
+  });
+  const paineis = await executar("paineis", { aba: foco.aba });
+  const interno = paineis.paineis.find(painel => painel.rotulo === "Opções do editor");
+  const externo = paineis.paineis.find(painel => painel.rotulo === "Editor de teste");
+  assert(interno?.area && externo?.area && interno.id !== externo.id);
+  assert.equal(interno.alturaVisivel, 80);
+  assert.equal(interno.alturaTotal, 400);
+  const alvoRolagem = { aba: foco.aba, paineis: paineis.lista, painel: interno.id };
+  const janelaAntes = await principal.evaluate(() => window.scrollY);
+  assert.deepEqual(await executar("rolar", { ...alvoRolagem, pixels: 150 }), {
+    aba: foco.aba, executada: true, painel: interno.id, topo: 150, deslocamento: 150
+  });
+  assert.equal((await executar("rolar", { ...alvoRolagem, pixels: -50 })).topo, 100);
+  assert.equal(await principal.locator("#painel-interno-teste").evaluate(painel => painel.scrollTop), 100);
+  assert.equal(await principal.locator("#painel-externo-teste").evaluate(painel => painel.scrollTop), 0);
+  assert.equal(await principal.evaluate(() => window.scrollY), janelaAntes);
+  const novaLista = await executar("paineis", { aba: foco.aba });
+  await assert.rejects(executar("rolar", alvoRolagem), /Liste os painéis/);
+
+  const worker = navegador.serviceWorkers().find(item => item.url().startsWith(origem));
+  assert(worker);
+  await worker.evaluate(() => {
+    const enviar = WebSocket.prototype.send;
+    WebSocket.prototype.send = function (texto) {
+      const mensagem = JSON.parse(texto);
+      if (mensagem.tipo === "resultado" && mensagem.resultado?.deslocamento === 70) {
+        WebSocket.prototype.send = enviar;
+        this.close();
+      } else {
+        enviar.call(this, texto);
+      }
+    };
+  });
+  let pendencia;
+  await assert.rejects(executar("rolar", { ...alvoRolagem, paineis: novaLista.lista, pixels: 70 }), erro => {
+    pendencia = erro.pendencia;
+    assert.equal(pendencia?.operacao, "rolar");
+    assert.equal(pendencia.navegador, "edge");
+    assert.equal(pendencia.aba, foco.aba);
+    assert.match(erro.message, /consultar --id/);
+    return true;
+  });
+  let confirmacao;
+  const prazoReconexao = Date.now() + 12000;
+  do {
+    confirmacao = await rodarControle({ operacao: "consultar", id: pendencia.id }, cliente);
+    if (confirmacao.estado === "indeterminada") await esperar(100);
+  } while (confirmacao.estado === "indeterminada" && Date.now() < prazoReconexao);
+  assert.equal(confirmacao.estado, "concluida");
+  assert.equal(confirmacao.resultado.deslocamento, 70);
+  assert.equal(await principal.locator("#painel-interno-teste").evaluate(painel => painel.scrollTop), 170);
+  const alvoAtual = { ...alvoRolagem, paineis: novaLista.lista, pixels: 1000 };
+  assert.equal((await executar("rolar", alvoAtual)).topo, 320);
+  assert.equal((await executar("rolar", alvoAtual)).deslocamento, 0);
+  await principal.locator("#painel-externo-teste").evaluate(painel => painel.remove());
+  await assert.rejects(executar("rolar", alvoAtual), /painel mudou|aba mudou/i);
+  assert.equal(await principal.evaluate(() => window.scrollY), janelaAntes);
+
+  await principal.evaluate(() => {
+    const area = document.createElement("section");
+    area.id = "controles-aria-teste";
+    area.innerHTML = `
+      <span id="nome-acao" hidden>Aplicar edição</span>
+      <div role="tab" tabindex="0" aria-selected="false">Detalhes da edição</div>
+      <div role="button" tabindex="0" aria-labelledby="nome-acao" aria-label="Rótulo alternativo">✓</div>
+      <div aria-disabled="true"><div role="button" tabindex="0">Ação desativada</div></div>
+      <div contenteditable="true" role="textbox" aria-placeholder="Mensagem para editar"><p>Rascunho de teste</p></div>
+      <div contenteditable="plaintext-only" aria-label="Editor sem formatação" style="min-height: 20px"></div>
+      <div contenteditable="false" aria-label="Edição desativada">Indisponível</div>
+      <div contenteditable="true" aria-readonly="true" aria-label="Somente leitura">Imutável</div>`;
+    const guia = area.querySelector('[role="tab"]');
+    const acao = area.querySelector('[aria-labelledby]');
+    const editor = area.querySelector('[role="textbox"]');
+    guia.addEventListener("click", () => guia.setAttribute("aria-selected", "true"));
+    acao.addEventListener("click", () => { acao.dataset.aplicada = "true"; });
+    editor.addEventListener("input", evento => { editor.dataset.entrada = evento.inputType; });
+    document.querySelector("main").append(area);
+  });
+  const areaAria = principal.locator("#controles-aria-teste");
+  const editorAria = areaAria.locator('[role="textbox"]');
+  const leituraAria = await executar("ler", { aba: foco.aba, conteudo: true });
+  assert(!leituraAria.texto.includes("Rascunho de teste"));
+  for (const rotulo of ["Rótulo alternativo", "Ação desativada", "Edição desativada", "Somente leitura"]) {
+    assert(!leituraAria.controles.some(controle => controle.rotulo === rotulo));
+  }
+  for (const [rotulo, operacao, texto] of [
+    ["Detalhes da edição", "clicar"],
+    ["Aplicar edição", "clicar"],
+    ["Mensagem para editar", "preencher", "<b>Nova mensagem</b>"],
+    ["Editor sem formatação", "preencher", "Texto simples\nSegunda linha"]
+  ]) {
+    const leitura = await executar("ler", { aba: foco.aba });
+    const alvo = leitura.controles.find(controle => controle.rotulo === rotulo);
+    assert.equal(alvo?.tipo, operacao);
+    await executar(operacao, { aba: foco.aba, leitura: leitura.leitura, controle: alvo.id, texto });
+  }
+  assert.equal(await areaAria.locator('[role="tab"]').getAttribute("aria-selected"), "true");
+  assert.equal(await areaAria.locator('[aria-labelledby]').getAttribute("data-aplicada"), "true");
+  assert.equal(await editorAria.innerText(), "<b>Nova mensagem</b>");
+  assert.equal(await editorAria.locator("b").count(), 0);
+  assert.equal(await editorAria.getAttribute("data-entrada"), "insertText");
+  assert.equal(await areaAria.locator('[contenteditable="plaintext-only"]').innerText(), "Texto simples\nSegunda linha");
+  await areaAria.evaluate(area => area.remove());
+
   const enderecoMateria = destino + "/demo?teste=materia";
   const centroLink = await principal.evaluate(url => {
     const link = document.createElement("a");
@@ -208,25 +319,228 @@ try {
   assert.equal(segunda.controlada, true);
 
   const painel = await navegador.newPage();
+  await painel.setViewportSize({ width: 390, height: 840 });
   await painel.goto(origem + "/painel.html");
+  await painel.locator("#estado-conexao").filter({ hasText: "Conexão local" }).waitFor({ timeout: 8000 });
+  const devolver = painel.getByRole("button", { name: "Devolver controle" });
+  await devolver.waitFor({ state: "visible" });
+  assert(await painel.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   const grupoNativo = await painel.evaluate(grupo => chrome.tabGroups.get(grupo), segunda.grupo);
   assert.equal(grupoNativo.title, "Abaqui");
   const original = (await executar("abas")).abas.find(aba => aba.aba === foco.aba);
   assert.equal(original.grupo, -1);
   assert.equal(original.abertaPeloAbaqui, false);
-  await painel.close();
-
-  assert.deepEqual(await executar("liberar", { aba: aberta.aba }), { aba: aberta.aba, fechada: true });
+  assert.deepEqual(await executar("devolver", { aba: aberta.aba }), { aba: aberta.aba, fechada: false });
+  const preservada = (await executar("abas")).abas.find(aba => aba.aba === aberta.aba);
+  assert(preservada && !preservada.abertaPeloAbaqui && !preservada.controlada);
+  const paginaPreservada = navegador.pages().find(pagina => pagina.url() === destino + "/demo?teste=nova");
+  assert(paginaPreservada);
+  await paginaPreservada.close();
   assert.deepEqual(await executar("liberar"), { aba: segunda.aba, fechada: true });
-  await executar("focar", { aba: foco.aba });
-  await indicador.waitFor({ state: "visible" });
+
+  await executar("abrir", { aba: foco.aba, url: destino + "/demo" });
+  await principal.waitForURL(destino + "/demo");
+  const leituraPendente = await executar("ler", { aba: foco.aba, url: destino + "/demo" });
+  const seletorPendente = leituraPendente.controles.find(controle => controle.tipo === "selecionar");
+  assert(seletorPendente);
   await seta.waitFor({ state: "visible" });
-  assert.deepEqual(await executar("liberar", { aba: foco.aba }), { aba: foco.aba, fechada: false });
-  assert.equal(principal.isClosed(), false);
+  await painel.locator("#titulo-aba").filter({ hasText: "Relatório de pedidos" }).waitFor();
+  await devolver.click();
+  await devolver.waitFor({ state: "hidden" });
   await indicador.waitFor({ state: "hidden" });
   await seta.waitFor({ state: "hidden" });
+  assert.equal(principal.isClosed(), false);
 
-  console.log(versao.product + " · ponteiro visível em repouso, percurso antes do clique, restauração após navegação e liberação seletiva verificados.");
+  await assert.rejects(executar("selecionar", {
+    aba: foco.aba, leitura: leituraPendente.leitura, controle: seletorPendente.id, opcao: 1
+  }), /Observe a aba novamente/);
+  assert.equal(await seta.isVisible(), false);
+
+  await principal.evaluate(() => {
+    for (const _ of [1, 2]) {
+      const host = document.createElement("div");
+      host.id = "abaqui-controle-visual";
+      const raiz = host.attachShadow({ mode: "open" });
+      for (const id of ["indicador", "ponteiro"]) {
+        const elemento = document.createElement("div");
+        elemento.id = id;
+        raiz.append(elemento);
+      }
+      document.documentElement.append(host);
+    }
+  });
+  assert.equal(await visual.count(), 2);
+  assert.deepEqual(await executar("devolver", { aba: foco.aba }), { aba: foco.aba, fechada: false });
+  assert.equal(await visual.count(), 0);
+  await painel.close();
+
+  console.log(versao.product + " · ponteiro, painel, aba devolvida e limpeza de indicadores antigos verificados.");
+
+  await executar("focar", { aba: foco.aba });
+  await principal.evaluate(() => {
+    const iframe = document.createElement("iframe");
+    iframe.id = "grafico-teste";
+    iframe.style.cssText = "position:fixed;left:40px;top:92px;border:0;width:240px;height:120px";
+    iframe.srcdoc = '<body style="margin:0"><canvas width="240" height="120"></canvas></body>';
+    document.body.append(iframe);
+  });
+  const tela = principal.frameLocator("#grafico-teste").locator("canvas");
+  await tela.evaluate(canvas => {
+    const desenho = canvas.getContext("2d");
+    desenho.fillStyle = "#fc5520";
+    desenho.fillRect(0, 0, canvas.width, canvas.height);
+    canvas.addEventListener("click", evento => {
+      canvas.dataset.cliques = String(Number(canvas.dataset.cliques ?? 0) + 1);
+      canvas.dataset.confiavel = String(evento.isTrusted);
+    });
+  });
+
+  async function pontoDaImagem(quadro) {
+    return principal.locator("#grafico-teste").evaluate((iframe, tamanho) => {
+      const caixa = iframe.getBoundingClientRect();
+      return {
+        x: Math.floor((caixa.left + caixa.width / 2) * tamanho.largura / innerWidth),
+        y: Math.floor((caixa.top + caixa.height / 2) * tamanho.altura / innerHeight)
+      };
+    }, { largura: quadro.largura, altura: quadro.altura });
+  }
+
+  async function corNaImagem(quadro) {
+    return principal.evaluate(async ({ dados, x, y }) => {
+      const bytes = Uint8Array.from(atob(dados), caractere => caractere.charCodeAt(0));
+      const imagem = await createImageBitmap(new Blob([bytes], { type: "image/jpeg" }));
+      const desenho = new OffscreenCanvas(1, 1).getContext("2d");
+      desenho.drawImage(imagem, x, y, 1, 1, 0, 0, 1, 1);
+      imagem.close();
+      return Array.from(desenho.getImageData(0, 0, 1, 1).data);
+    }, { dados: quadro.imagem, ...await pontoDaImagem(quadro) });
+  }
+
+  const primeiro = await executar("capturar", { aba: foco.aba });
+  assert.equal(primeiro.url, destino + "/demo");
+  assert.match(primeiro.imagem, /^\/9j\//);
+  const [vermelho, , azul] = await corNaImagem(primeiro);
+  assert(vermelho > 200 && azul < 80, "A captura deve incluir os pixels do canvas.");
+
+  const frente = await navegador.newPage();
+  const urlFrente = destino + "/demo?teste=primeiro-plano";
+  await frente.goto(urlFrente);
+  await frente.bringToFront();
+  const { abas: [abaFrente] } = await executar("abas", { url: urlFrente });
+  assert.equal(abaFrente.ativa, true);
+  assert.equal((await executar("abas")).abas.find(aba => aba.aba === foco.aba).ativa, false);
+
+  await tela.evaluate(canvas => {
+    const desenho = canvas.getContext("2d");
+    desenho.fillStyle = "#254de0";
+    desenho.fillRect(0, 0, canvas.width, canvas.height);
+  });
+  const seguinte = await executar("capturar", { aba: foco.aba, captura: primeiro.captura });
+  const [vermelhoNovo, , azulNovo] = await corNaImagem(seguinte);
+  assert(vermelhoNovo < 90 && azulNovo > 170, "O novo quadro deve mostrar o gráfico atualizado.");
+  assert.notEqual(seguinte.captura, primeiro.captura);
+
+  const cliqueAntigo = { aba: foco.aba, captura: seguinte.captura, ...await pontoDaImagem(seguinte) };
+  await principal.setViewportSize({ width: 430, height: 810 });
+  await assert.rejects(executar("clicar-ponto", cliqueAntigo), /área visível mudou/);
+  const atual = await executar("capturar", { aba: foco.aba });
+  const clique = { aba: foco.aba, captura: atual.captura, ...await pontoDaImagem(atual) };
+  assert.deepEqual(await executar("clicar-ponto", clique), { aba: foco.aba, executada: true });
+  assert.equal(await tela.getAttribute("data-confiavel"), "true");
+  await assert.rejects(executar("clicar-ponto", clique), /novamente/);
+  assert.equal(await tela.getAttribute("data-cliques"), "1");
+  const depois = await executar("abas");
+  assert.equal(depois.abas.find(aba => aba.aba === abaFrente.aba).ativa, true);
+  assert.equal(depois.abas.find(aba => aba.aba === foco.aba).ativa, false);
+
+  const pendente = await executar("capturar", { aba: foco.aba });
+  assert.deepEqual(await executar("devolver", { aba: foco.aba }), { aba: foco.aba, fechada: false });
+  await assert.rejects(executar("capturar", { aba: foco.aba, captura: pendente.captura }), /sequência.*interrompida/);
+  await seta.waitFor({ state: "hidden" });
+  await frente.close();
+  console.log(versao.product + " · captura em sequência e clique no canvas em segundo plano, com a aba ativa preservada.");
+
+  const paginada = await navegador.newPage();
+  const urlPaginada = destino + "/demo?teste=leitura-paginada";
+  await paginada.goto(urlPaginada);
+  const textoLongo = "A".repeat(4499) + "💬" + "B".repeat(4700);
+  await paginada.evaluate(texto => {
+    const longo = document.createElement("p");
+    longo.id = "trecho-longo";
+    longo.textContent = texto;
+    const final = document.createElement("p");
+    final.id = "trecho-final";
+    final.textContent = "Fim da leitura";
+    const botoes = Array.from({ length: 40 }, (_, indice) => {
+      const botao = document.createElement("button");
+      botao.type = "button";
+      botao.id = "pagina-botao-" + (indice + 1);
+      botao.setAttribute("aria-label", "Botão da página " + (indice + 1));
+      botao.onclick = () => { botao.dataset.clicado = "sim"; };
+      return botao;
+    });
+    document.body.replaceChildren(longo, final, ...botoes);
+  }, textoLongo);
+  const { aba: abaPaginada } = await executar("focar", { url: urlPaginada });
+  const paginaUm = await executar("ler", { aba: abaPaginada, conteudo: true });
+  assert.deepEqual(paginaUm.cortes, { controles: true, texto: true });
+  assert.equal(paginaUm.continuar, paginaUm.leitura);
+  assert.equal(paginaUm.texto, "A".repeat(4499));
+  assert.equal(paginaUm.controles.length, 36);
+  const paginaDois = await executar("ler", { aba: abaPaginada, continuar: paginaUm.continuar });
+  assert.deepEqual(paginaDois.cortes, { controles: false, texto: true });
+  assert.deepEqual(paginaDois.controles.map(item => item.rotulo), [37, 38, 39, 40].map(i => "Botão da página " + i));
+  assert(paginaDois.texto.startsWith("💬"));
+  const paginaTres = await executar("ler", { aba: abaPaginada, continuar: paginaDois.continuar });
+  assert.deepEqual(paginaTres.cortes, { controles: false, texto: false });
+  assert.equal(paginaTres.continuar, undefined);
+  assert.deepEqual(paginaTres.controles, []);
+  assert.equal(paginaUm.texto + paginaDois.texto + paginaTres.texto, textoLongo + "\nFim da leitura");
+  await assert.rejects(executar("ler", { aba: abaPaginada, continuar: paginaUm.continuar }), /Comece uma leitura nova/);
+
+  const soControles = await executar("ler", { aba: abaPaginada });
+  assert.deepEqual(soControles.cortes, { controles: true });
+  const ultimosControles = await executar("ler", { aba: abaPaginada, continuar: soControles.continuar });
+  assert.deepEqual(ultimosControles.cortes, { controles: false });
+  assert.equal(ultimosControles.texto, undefined);
+  const ultimoControle = ultimosControles.controles.at(-1);
+  await assert.rejects(executar("clicar", {
+    aba: abaPaginada, leitura: soControles.leitura, controle: ultimoControle.id
+  }), /Observe a aba novamente/);
+  await executar("clicar", { aba: abaPaginada, leitura: ultimosControles.leitura, controle: ultimoControle.id });
+  assert.equal(await paginada.locator("#pagina-botao-40").getAttribute("data-clicado"), "sim");
+
+  const antesDeMudar = await executar("ler", { aba: abaPaginada, conteudo: true });
+  await paginada.locator("#trecho-longo").evaluate(trecho => { trecho.hidden = true; });
+  await assert.rejects(executar("ler", { aba: abaPaginada, continuar: antesDeMudar.continuar }), /Comece uma leitura nova/);
+  const antesDeRecarregar = await executar("ler", { aba: abaPaginada });
+  await paginada.reload();
+  await assert.rejects(executar("ler", { aba: abaPaginada, continuar: antesDeRecarregar.continuar }), /Comece uma leitura nova/);
+
+  await paginada.evaluate(() => {
+    const oculto = document.createElement("div");
+    oculto.hidden = true;
+    for (let i = 0; i < 10000; i++) oculto.appendChild(document.createTextNode("Oculto"));
+    const exato = document.createElement("p");
+    exato.textContent = "A".repeat(4500);
+    const botoes = Array.from({ length: 36 }, (_, indice) => {
+      const botao = document.createElement("button");
+      botao.setAttribute("aria-label", "Controle " + (indice + 1));
+      return botao;
+    });
+    document.body.replaceChildren(oculto, exato, ...botoes);
+  });
+  const aposNosOcultos = await executar("ler", { aba: abaPaginada, conteudo: true });
+  assert.equal(aposNosOcultos.controles.length, 36);
+  assert.equal(aposNosOcultos.texto, "");
+  assert.deepEqual(aposNosOcultos.cortes, { controles: false, texto: true });
+  const limiteExato = await executar("ler", { aba: abaPaginada, continuar: aposNosOcultos.continuar });
+  assert.equal(limiteExato.texto, "A".repeat(4500));
+  assert.deepEqual(limiteExato.cortes, { controles: false, texto: false });
+  assert.equal(limiteExato.continuar, undefined);
+  await executar("devolver", { aba: abaPaginada });
+  await paginada.close();
+  console.log(versao.product + " · leitura paginada, acionamento em página posterior e rejeição de referências antigas verificados.");
 
   if (comTodos) {
     await assert.rejects(rodarControle({ operacao: "abas" }, cliente), /--navegador/);
@@ -252,6 +566,10 @@ try {
       });
       assert.equal(await pagina.locator("#mes").inputValue(), mes);
       assert((await pagina.locator("#total").innerText()).startsWith(mes));
+      await executar("focar", { navegador: nome, aba: leitura.aba });
+      const quadro = await executar("capturar", { navegador: nome, aba: leitura.aba });
+      assert.match(quadro.imagem, /^\/9j\//);
+      assert.equal(quadro.url, url);
       const aberta = await executar("abrir", { navegador: nome, url });
       assert(aberta.grupo >= 0 && aberta.abertaPeloAbaqui);
       assert.deepEqual(await executar("liberar", { navegador: nome, aba: aberta.aba }), { aba: aberta.aba, fechada: true });

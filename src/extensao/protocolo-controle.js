@@ -1,12 +1,20 @@
 // SEMA-GOVERNED: contratos/abaqui.sema
 // Descrição: Valida os comandos tipados que os clientes locais enviam ao navegador.
-import { LIMITE_DIGITACAO } from "./limites.js";
+import { LIMITE_CONTROLES, LIMITE_DIGITACAO, LIMITE_PAINEIS } from "./limites.js";
 
 export const CAMINHO_CONTROLE = "/v1/controlador";
 export const ARQUIVO_IDENTIDADE = "identidade-controlador.json";
-export const OPERACOES = Object.freeze(["estado", "abas", "focar", "abrir", "ler", "rolar", "clicar", "preencher", "selecionar", "liberar"]);
+export const VALIDADE_RESULTADO = 120000;
+export const LIMITE_RESULTADOS = 100;
+export const LIMITE_BYTES_RESULTADOS = 8 * 1024 * 1024;
+export const OPERACOES = Object.freeze(["estado", "consultar", "abas", "focar", "abrir", "ler", "paineis", "rolar", "capturar", "clicar-ponto", "clicar", "preencher", "selecionar", "devolver", "liberar"]);
 export const NAVEGADORES = Object.freeze(["edge", "chrome", "brave", "chromium"]);
 const interacoes = new Set(["clicar", "preencher", "selecionar"]);
+const identificador = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
+export function identificadorValido(valor) {
+  return typeof valor === "string" && identificador.test(valor);
+}
 
 export function urlWeb(valor) {
   try {
@@ -24,6 +32,10 @@ function inteiro(valor, campo, minimo, maximo) {
 export function validarComando(dados) {
   if (!dados || !OPERACOES.includes(dados.operacao)) throw new Error("Operação desconhecida. Use --ajuda.");
   const comando = { operacao: dados.operacao };
+  if (comando.operacao === "consultar") {
+    if (!identificadorValido(dados.id)) throw new Error("Informe o identificador da operação com --id.");
+    return { ...comando, id: dados.id.toLowerCase() };
+  }
   if (dados.navegador !== undefined) {
     if (!NAVEGADORES.includes(dados.navegador)) throw new Error("Informe edge, chrome, brave ou chromium.");
     comando.navegador = dados.navegador;
@@ -46,15 +58,43 @@ export function validarComando(dados) {
   }
   if (comando.operacao === "abrir" && !comando.url) throw new Error("Informe o endereço a abrir.");
   if (comando.operacao === "abas") comando.detalhes = dados.detalhes === true;
-  if (comando.operacao === "ler") comando.conteudo = dados.conteudo === true;
-  if (comando.operacao === "rolar") comando.pixels = inteiro(dados.pixels ?? 500, "pixels", -3200, 3200);
+  if (comando.operacao === "ler") {
+    comando.conteudo = dados.conteudo === true;
+    if (dados.continuar !== undefined) {
+      if (!comando.aba || typeof dados.continuar !== "string" || !identificador.test(dados.continuar)) {
+        throw new Error("Informe a aba e o identificador de continuação devolvidos pelo comando ler.");
+      }
+      comando.continuar = dados.continuar;
+    }
+  }
+  if (comando.operacao === "rolar") {
+    comando.pixels = inteiro(dados.pixels ?? 500, "pixels", -3200, 3200);
+    if (dados.painel !== undefined || dados.paineis !== undefined) {
+      if (!comando.aba || typeof dados.paineis !== "string" || !identificador.test(dados.paineis)) {
+        throw new Error("Informe a aba e a lista devolvidas pelo comando paineis.");
+      }
+      comando.paineis = dados.paineis;
+      comando.painel = inteiro(dados.painel, "painel", 1, LIMITE_PAINEIS);
+    }
+  }
+
+  if (comando.operacao === "clicar-ponto" || (comando.operacao === "capturar" && dados.captura !== undefined)) {
+    if (!comando.aba || typeof dados.captura !== "string" || !identificador.test(dados.captura)) {
+      throw new Error("Informe a aba e o identificador devolvidos pelo comando capturar.");
+    }
+    comando.captura = dados.captura;
+  }
+  if (comando.operacao === "clicar-ponto") {
+    comando.x = inteiro(dados.x, "x", 0, Number.MAX_SAFE_INTEGER);
+    comando.y = inteiro(dados.y, "y", 0, Number.MAX_SAFE_INTEGER);
+  }
 
   if (interacoes.has(comando.operacao)) {
     if (!comando.aba || typeof dados.leitura !== "string" || !/^[0-9a-f-]{36}$/i.test(dados.leitura)) {
       throw new Error("Informe a aba e a leitura devolvidas pelo comando ler.");
     }
     comando.leitura = dados.leitura;
-    comando.controle = inteiro(dados.controle, "controle", 1, 36);
+    comando.controle = inteiro(dados.controle, "controle", 1, LIMITE_CONTROLES);
     if (comando.operacao === "selecionar") comando.opcao = inteiro(dados.opcao, "opção", 0, 19);
     if (comando.operacao === "preencher") {
       if (typeof dados.texto !== "string" || dados.texto.length > LIMITE_DIGITACAO) {

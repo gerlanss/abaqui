@@ -1,10 +1,12 @@
 // SEMA-GOVERNED: contratos/abaqui.sema
 // Descrição: Executa no navegador o comando recebido do agente local.
-import { executarAcao, lerAba, rolarAba } from "./aba.js";
-import { guardarPonteiro, liberarAba, marcarControle, organizarAba, situacaoAba } from "./abasControle.js";
+import { executarAcao, lerAba, listarPaineisDaAba, rolarAba } from "./aba.js";
+import { abaEmControle, guardarPonteiro, liberarAba, marcarControle, organizarAba, situacaoAba } from "./abasControle.js";
 import { urlWeb, validarComando } from "./protocolo-controle.js";
+import { capturarAba, clicarPonto, encerrarVisao, encerrarVisaoDeOutraAba, invalidarCaptura } from "./visual.js";
 
 const leituras = new Map();
+const listasPaineis = new Map();
 const validadeLeitura = 120000;
 
 function corresponde(aba, comando) {
@@ -43,35 +45,53 @@ async function resolverAba(comando) {
   return candidatas[0];
 }
 
+async function assumirControle(aba) {
+  await encerrarVisaoDeOutraAba(aba.id);
+  await marcarControle(aba);
+}
+
 async function focar(aba) {
   await chrome.tabs.update(aba.id, { active: true });
   const janela = await chrome.windows.update(aba.windowId, { focused: true });
-  await marcarControle(aba);
+  await assumirControle(aba);
   const [ativa] = await chrome.tabs.query({ active: true, windowId: aba.windowId });
   return { aba: aba.id, ativa: ativa?.id === aba.id, janelaEmFoco: janela.focused === true };
 }
 
 async function abrir(comando) {
-  if (comando.aba) await resolverAba({ aba: comando.aba });
+  if (comando.aba) {
+    await resolverAba({ aba: comando.aba });
+    await encerrarVisao(comando.aba);
+  }
   const aba = comando.aba
     ? await chrome.tabs.update(comando.aba, { url: comando.url, active: true })
     : await chrome.tabs.create({ url: comando.url, active: true });
   leituras.delete(aba.id);
+  listasPaineis.delete(aba.id);
   const grupo = comando.aba ? aba.groupId : await organizarAba(aba);
-  await marcarControle(aba);
+  await assumirControle(aba);
   return { ...await dadosAba(await chrome.tabs.get(aba.id)), grupo };
 }
 
-async function observar(aba, vinculo, conteudo) {
+async function observar(aba, vinculo, comando) {
   for (const [id, leitura] of leituras) {
     if (leitura.ate <= Date.now()) leituras.delete(id);
   }
-  const observacao = await lerAba(vinculo);
+  const anterior = comando.continuar && leituras.get(aba.id);
+  if (comando.continuar && (!anterior?.continua || anterior.id !== comando.continuar || anterior.origem !== vinculo.origem)) {
+    throw new Error("A continuação não está disponível. Comece uma leitura nova.");
+  }
+  const conteudo = anterior?.conteudo ?? comando.conteudo;
+  await assumirControle(aba);
+  const observacao = await lerAba(vinculo, conteudo, anterior?.observacao);
   const id = crypto.randomUUID();
-  leituras.set(aba.id, { id, origem: vinculo.origem, observacao, ate: Date.now() + validadeLeitura });
+  const { cortes } = observacao;
+  const continua = cortes.controles || cortes.texto === true;
+  leituras.set(aba.id, { id, origem: vinculo.origem, observacao, conteudo, continua, ate: Date.now() + validadeLeitura });
   const controles = observacao.controles.map(({ id: numero, tipo, rotulo, opcoes, atual }) => ({ id: numero, tipo, rotulo, opcoes, atual }));
-  const resposta = { aba: aba.id, leitura: id, controles };
+  const resposta = { aba: aba.id, leitura: id, controles, cortes };
   if (conteudo) resposta.texto = observacao.texto;
+  if (continua) resposta.continuar = id;
   return resposta;
 }
 
@@ -84,11 +104,36 @@ async function alterar(aba, vinculo, comando) {
   const tipos = comando.operacao === "clicar" ? ["clicar", "abrir"] : [comando.operacao];
   if (!alvo || !tipos.includes(alvo.tipo)) throw new Error("O controle não corresponde à operação pedida.");
   leituras.delete(aba.id);
+  await assumirControle(aba);
+  invalidarCaptura(aba.id);
   const { posicaoPonteiro } = await executarAcao(vinculo, leitura.observacao, {
     tipo: alvo.tipo, alvo: alvo.id, opcao: comando.opcao, texto: comando.texto
   });
   await guardarPonteiro(aba.id, posicaoPonteiro);
   return { aba: aba.id, executada: true };
+}
+
+async function listarPaineis(aba, vinculo) {
+  for (const [id, anterior] of listasPaineis) {
+    if (anterior.ate <= Date.now()) listasPaineis.delete(id);
+  }
+  await assumirControle(aba);
+  const lista = crypto.randomUUID();
+  const { documento, ...dados } = await listarPaineisDaAba(vinculo, lista);
+  listasPaineis.set(aba.id, { id: lista, documento, origem: vinculo.origem, ate: Date.now() + validadeLeitura });
+  return { aba: aba.id, lista, ...dados };
+}
+
+async function rolar(aba, vinculo, comando) {
+  const lista = listasPaineis.get(aba.id);
+  if (comando.painel !== undefined &&
+      (!lista || lista.id !== comando.paineis || lista.ate <= Date.now() || lista.origem !== vinculo.origem)) {
+    throw new Error("Liste os painéis da aba novamente antes de rolar.");
+  }
+  await assumirControle(aba);
+  invalidarCaptura(aba.id);
+  const { documento, ...resultado } = await rolarAba(vinculo, comando, comando.painel === undefined ? undefined : lista.documento);
+  return { aba: aba.id, ...resultado };
 }
 
 export async function executarComando(dados) {
@@ -98,19 +143,37 @@ export async function executarComando(dados) {
     return { total: abas.length, abas: await Promise.all(abas.slice(0, 60).map(aba => dadosAba(aba, comando.detalhes))) };
   }
   if (comando.operacao === "abrir") return abrir(comando);
-  if (comando.operacao === "liberar") return liberarAba(comando.aba);
-  if (comando.operacao === "estado") throw new Error("Consulte o estado pelo canal local.");
+  if (comando.operacao === "devolver" || comando.operacao === "liberar") {
+    const id = comando.aba ?? (await abaEmControle())?.id;
+    leituras.delete(id);
+    listasPaineis.delete(id);
+    if (id !== undefined) await encerrarVisao(id);
+    return liberarAba(id, comando.operacao === "devolver");
+  }
+  if (comando.operacao === "estado" || comando.operacao === "consultar") {
+    throw new Error("Use o canal local para consultar o estado ou o resultado de uma operação.");
+  }
 
   const aba = await resolverAba(comando);
   if (comando.operacao === "focar") return focar(aba);
-  await marcarControle(aba);
   const vinculo = { abaId: aba.id, origem: urlWeb(aba.url).origin };
-  if (comando.operacao === "ler") return observar(aba, vinculo, comando.conteudo);
-  if (comando.operacao === "rolar") {
-    await rolarAba(vinculo, comando.pixels);
-    return { aba: aba.id, executada: true };
+  if (comando.operacao === "capturar") {
+    if (!comando.captura) await assumirControle(aba);
+    return capturarAba(vinculo, comando.captura);
   }
+  if (comando.operacao === "clicar-ponto") {
+    const { executada, posicaoPonteiro } = await clicarPonto(vinculo, comando);
+    leituras.delete(aba.id);
+    await guardarPonteiro(aba.id, posicaoPonteiro);
+    return { aba: aba.id, executada };
+  }
+  if (comando.operacao === "ler") return observar(aba, vinculo, comando);
+  if (comando.operacao === "paineis") return listarPaineis(aba, vinculo);
+  if (comando.operacao === "rolar") return rolar(aba, vinculo, comando);
   return alterar(aba, vinculo, comando);
 }
 
-chrome.tabs.onRemoved.addListener(aba => leituras.delete(aba));
+chrome.tabs.onRemoved.addListener(aba => {
+  leituras.delete(aba);
+  listasPaineis.delete(aba);
+});

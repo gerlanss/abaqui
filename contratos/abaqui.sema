@@ -1,6 +1,6 @@
 module abaqui.navegacao {
   docs {
-    resumo: "Agente de navegador local. A escolha da aba ocorre no navegador e o acesso é revogado ao trocar de origem. O agente só recebe texto visível e controles limitados do documento atual. No painel, pedidos descritivos usam somente a leitura da aba. Interações rotineiras explicitamente pedidas são executadas ao iniciar a tarefa. Ações fora do pedido claro e cliques de envio ou efeito relevante pedem confirmação. No controlador local, a instrução tipada recebida por um canal privado já autoriza a ação. A extensão executa comandos autenticados de navegador sem mostrar outro diálogo. A ponte local aceita conexões simultâneas do Edge, do Chrome e do Brave. Cada comando de navegação exige um destino único e o cliente indica o navegador quando há várias conexões. O foco de abas não retorna o conteúdo da página. A extensão exibe o ícone do Abaqui na barra do navegador e na página de extensões. O controlador sinaliza a aba que usa e mantém nela um ponteiro visível enquanto detém o controle. O ponteiro se desloca até o alvo antes de clicar, preencher ou selecionar e permanece visível entre ações. Abas abertas pelo controlador entram no grupo Abaqui. Ao liberar uma aba, o controlador só fecha as próprias abas que ainda pertencem ao grupo ou ficaram sem grupo por indisponibilidade do navegador. A skill do Abaqui orienta o uso da CLI local para escolher o navegador, identificar a aba e executar os comandos tipados. A leitura explícita retorna dados ao cliente que a solicitou. Pausar ou cancelar impede a próxima alteração. A extensão cadastrada inicia automaticamente uma sessão temporária em memória na ponte em 127.0.0.1. A sessão não concede acesso a nenhuma aba. A inferência usa pesos instalados localmente com recursos de nuvem desativados. Texto, decisões e histórico ficam em memória."
+    resumo: "Ponte local para assistentes operarem abas do Edge, Chrome e Brave. O cliente escolhe o navegador e envia comandos tipados por um canal privado no Windows. A extensão autentica a conexão em 127.0.0.1 e executa os comandos no navegador escolhido. A leitura retorna ao cliente o texto visível e os controles do documento principal. O assistente interpreta a leitura e decide suas próximas ações. A captura visual entrega uma imagem da área visível da aba web identificada, inclusive em segundo plano. A captura e o clique por ponto preservam a aba ativa. Um clique visual usa uma captura recente da mesma aba e invalida essa referência. A devolução encerra a sessão visual. A extensão sinaliza a aba em controle com o selo ON e um ponteiro que se move até o alvo. O painel mostra a conexão e a aba em controle e permite devolvê-la. A skill orienta o assistente a usar a CLI e liberar a aba ao fim da tarefa. Ao liberar, a extensão limpa a indicação e invalida a leitura anterior. O comando devolver mantém a aba aberta. As abas abertas pelo Abaqui entram no grupo Abaqui e podem ser fechadas ao liberar quando ainda estão sob seu acompanhamento."
   }
 
   vinculos {
@@ -13,6 +13,7 @@ module abaqui.navegacao {
     arquivo: "src/extensao/limites.js"
     arquivo: "src/extensao/protocolo-controle.js"
     arquivo: "src/extensao/conexao-controle.js"
+    arquivo: "src/extensao/fundo.js"
     arquivo: "src/extensao/painel.html"
     arquivo: "src/extensao/painel.css"
     arquivo: "src/extensao/painel.js"
@@ -21,30 +22,6 @@ module abaqui.navegacao {
     arquivo: "skills/abaqui/SKILL.md"
     arquivo: "src/demo/index.html"
     arquivo: "src/demo/painel.js"
-  }
-
-  task vincular_aba {
-    input {
-      abaId: Inteiro required
-      origem: Texto required
-    }
-    output {
-      vinculo: Texto
-    }
-    rules {
-      abaId deve_ser escolhido_no_navegador
-      origem deve_ser HTTP_ou_HTTPS
-    }
-    impl {
-      js: fundo.vincularAba
-    }
-    vinculos {
-      arquivo: "src/extensao/fundo.js"
-      simbolo: fundo.vincularAba
-    }
-    guarantees {
-      vinculo existe
-    }
   }
 
   task ler_aba {
@@ -71,27 +48,54 @@ module abaqui.navegacao {
     }
   }
 
-  task executar_tarefa {
+  task capturar_aba {
     input {
-      pedido: Texto required
-      vinculo: Texto required
+      abaId: Inteiro required
     }
     output {
-      resposta: Texto
+      captura: Texto
+      imagem: Texto
+      largura: Inteiro
+      altura: Inteiro
     }
     rules {
-      pedido deve_ser preenchido
-      vinculo deve_ser ativo
+      abaId deve_ser uma_aba_web_acessivel
     }
     impl {
-      js: roteiro.executarTarefa
+      js: visual.capturarAba
     }
     vinculos {
-      arquivo: "src/extensao/roteiro.js"
-      simbolo: roteiro.executarTarefa
+      arquivo: "src/extensao/visual.js"
+      simbolo: visual.capturarAba
     }
     guarantees {
-      resposta existe
+      captura existe
+      imagem existe
+    }
+  }
+
+  task clicar_ponto {
+    input {
+      abaId: Inteiro required
+      captura: Texto required
+      x: Inteiro required
+      y: Inteiro required
+    }
+    output {
+      executada: Booleano
+    }
+    rules {
+      captura deve_ser recente_e_da_mesma_aba
+    }
+    impl {
+      js: visual.clicarPonto
+    }
+    vinculos {
+      arquivo: "src/extensao/visual.js"
+      simbolo: visual.clicarPonto
+    }
+    guarantees {
+      executada == verdadeiro
     }
   }
 
@@ -116,31 +120,6 @@ module abaqui.navegacao {
     }
     guarantees {
       pronta == verdadeiro
-    }
-  }
-
-  task planejar_passo {
-    input {
-      pedido: Texto required
-      observacao: Texto required
-      modelo: Texto required
-    }
-    output {
-      acao: Texto
-    }
-    rules {
-      pedido deve_ser preenchido
-      modelo deve_ser instalado_localmente
-    }
-    impl {
-      js: modelo.planejar
-    }
-    vinculos {
-      arquivo: "src/agente/modelo.js"
-      simbolo: modelo.planejar
-    }
-    guarantees {
-      acao existe
     }
   }
 
@@ -256,7 +235,8 @@ module abaqui.navegacao {
 
   task liberar_aba {
     input {
-      abaId: Inteiro required
+      abaId: Inteiro
+      manterAberta: Booleano
     }
     output {
       fechada: Booleano

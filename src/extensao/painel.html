@@ -1,7 +1,7 @@
 <!doctype html>
 <!--
 SEMA-GOVERNED: contratos/abaqui.sema
-Descrição: Contém os controles de conexão, tarefa e confirmação.
+Descrição: Mostra o status da ponte e permite devolver a aba.
 -->
 <html lang="pt-BR">
 <head>
@@ -14,41 +14,19 @@ Descrição: Contém os controles de conexão, tarefa e confirmação.
 <body>
   <header class="cabecalho">
     <h1>Abaqui</h1>
-    <span id="estado-conexao" class="sinal">Conectando…</span>
+    <span id="estado-conexao" class="sinal" role="status">Conectando…</span>
   </header>
 
-  <section class="aba" aria-labelledby="titulo-aba">
-    <div>
-      <p class="rotulo">Título da aba vinculada</p>
-      <h2 id="titulo-aba">Nenhuma aba vinculada</h2>
-      <p id="origem-aba">Abra a página e clique no ícone do Abaqui na barra do navegador.</p>
-    </div>
-    <button id="soltar" class="discreto" type="button" hidden>Desvincular</button>
-  </section>
-
-  <main aria-label="Tarefa">
-    <p id="estado" role="status">Aguardando o agente local.</p>
-    <div id="parada" class="acoes" hidden>
-      <button id="pausar" type="button" class="discreto">Pausar</button>
-      <button id="cancelar" type="button" class="discreto">Encerrar tarefa</button>
-    </div>
-    <ol id="historico" role="log" aria-label="Atividade da tarefa"></ol>
-
-    <section id="confirmacao" aria-labelledby="titulo-confirmacao" hidden>
-      <h2 id="titulo-confirmacao">Confirmar ação na aba</h2>
-      <p id="acao-proposta"></p>
-      <p id="destino-proposto" class="origem" hidden></p>
-      <div class="acoes">
-        <button id="aprovar" type="button">Autorizar ação</button>
-        <button id="recusar" type="button" class="discreto">Recusar</button>
+  <main aria-label="Controle do navegador">
+    <section class="aba" aria-labelledby="titulo-aba">
+      <div>
+        <p class="rotulo">Aba em controle</p>
+        <h2 id="titulo-aba">Nenhuma aba em controle</h2>
+        <p id="origem-aba" hidden></p>
       </div>
+      <button id="soltar" type="button" hidden>Devolver controle</button>
     </section>
+    <p id="estado" role="status">Aguardando a conexão local.</p>
   </main>
-
-  <form id="tarefa">
-    <label for="pedido">O que queres fazer nesta aba?</label>
-    <textarea id="pedido" rows="3" maxlength="1600" autocomplete="off" spellcheck="false" placeholder="Seleciona novembro e me diz o total." required disabled></textarea>
-    <button id="iniciar" type="submit" disabled>Iniciar tarefa</button>
-  </form>
 </body>
 </html>

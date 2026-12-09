@@ -1,16 +1,43 @@
 // SEMA-GOVERNED: contratos/abaqui.sema
 // Descrição: Mantém a extensão conectada ao controlador pelo loopback.
 import { URL_PONTE } from "./limites.js";
-import { ARQUIVO_IDENTIDADE, CAMINHO_CONTROLE } from "./protocolo-controle.js";
+import {
+  ARQUIVO_IDENTIDADE, CAMINHO_CONTROLE, LIMITE_BYTES_RESULTADOS, LIMITE_RESULTADOS, VALIDADE_RESULTADO,
+  identificadorValido
+} from "./protocolo-controle.js";
 import { executarComando } from "./controlador.js";
-import { desmarcarControle } from "./abasControle.js";
+import { abaEmControle, desmarcarControle } from "./abasControle.js";
+import { encerrarVisao } from "./visual.js";
 
 const alarme = "abaqui-controlador";
+const sessao = crypto.randomUUID();
+const respostasPendentes = new Map();
+let bytesRespostas = 0;
+let chaveResultados;
+let recuperacaoAtiva = false;
 let conexao;
+let autenticada = false;
 let conectando = false;
 let tentativa;
 let atraso = 2400;
 let fila = Promise.resolve();
+
+function enfileirar(acao) {
+  const execucao = fila.then(acao);
+  fila = execucao.catch(() => {});
+  return execucao;
+}
+
+export function controleConectado() {
+  return autenticada && conexao?.readyState === WebSocket.OPEN;
+}
+
+export function devolverControle() {
+  return enfileirar(async () => {
+    const aba = await abaEmControle();
+    if (aba) await executarComando({ operacao: "devolver", aba: aba.id });
+  });
+}
 
 async function identificarNavegador() {
   const marcas = navigator.userAgentData?.brands?.map(({ brand }) => brand) ?? [];
@@ -25,17 +52,47 @@ function tentarDepois() {
   atraso = Math.min(atraso * 2, 15000);
 }
 
-async function cumprir(socket, mensagem) {
-  if (socket.readyState !== WebSocket.OPEN) return;
-  try {
-    if (!Number.isFinite(mensagem.ate) || mensagem.ate <= Date.now()) throw new Error("O comando venceu antes de ser executado.");
-    const resultado = await executarComando(mensagem.comando);
-    if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ tipo: "resultado", id: mensagem.id, resultado }));
-  } catch (erro) {
-    if (socket.readyState === WebSocket.OPEN) {
-      socket.send(JSON.stringify({ tipo: "resultado", id: mensagem.id, erro: String(erro.message).slice(0, 280) }));
+function descartarResposta(id) {
+  const resposta = respostasPendentes.get(id);
+  if (!resposta) return;
+  respostasPendentes.delete(id);
+  bytesRespostas -= resposta.tamanho;
+}
+
+function limparRespostas() {
+  const agora = Date.now();
+  for (const [id, resposta] of respostasPendentes) {
+    if (resposta.ate <= agora || respostasPendentes.size > LIMITE_RESULTADOS || bytesRespostas > LIMITE_BYTES_RESULTADOS) {
+      descartarResposta(id);
     }
   }
+}
+
+function responder(socket, chave, mensagem, resultado, recuperar) {
+  const texto = JSON.stringify({ tipo: "resultado", id: mensagem.id, ...resultado });
+  if (!recuperar) {
+    if (socket.readyState === WebSocket.OPEN) socket.send(texto);
+    return;
+  }
+  if (chave !== chaveResultados) return;
+  const tamanho = new TextEncoder().encode(texto).byteLength;
+  descartarResposta(mensagem.id);
+  respostasPendentes.set(mensagem.id, { texto, tamanho, ate: Date.now() + VALIDADE_RESULTADO });
+  bytesRespostas += tamanho;
+  limparRespostas();
+  if (recuperacaoAtiva && controleConectado()) conexao.send(texto);
+}
+
+async function cumprir(socket, chave, mensagem, recuperar) {
+  let resposta;
+  try {
+    if (socket.readyState !== WebSocket.OPEN) throw new Error("A extensão se desconectou antes de iniciar o comando.");
+    if (!Number.isFinite(mensagem.ate) || mensagem.ate <= Date.now()) throw new Error("O comando venceu antes de ser executado.");
+    resposta = { resultado: await executarComando(mensagem.comando) };
+  } catch (erro) {
+    resposta = { erro: String(erro?.message ?? erro).slice(0, 280) };
+  }
+  responder(socket, chave, mensagem, resposta, recuperar);
 }
 
 async function conectar() {
@@ -52,9 +109,10 @@ async function conectar() {
     const socket = new WebSocket(URL_PONTE.replace(/^http:/, "ws:") + CAMINHO_CONTROLE);
     conexao = socket;
     let pulso;
+    let recuperar = false;
     socket.addEventListener("open", () => {
       atraso = 2400;
-      socket.send(JSON.stringify({ tipo: "inicio", chave, navegador }));
+      socket.send(JSON.stringify({ tipo: "inicio", chave, navegador, sessao }));
       pulso = setInterval(() => {
         if (socket.readyState === WebSocket.OPEN) socket.send('{"tipo":"pulso"}');
       }, 18000);
@@ -62,15 +120,36 @@ async function conectar() {
     socket.addEventListener("message", evento => {
       let mensagem;
       try { mensagem = JSON.parse(evento.data); } catch { return; }
-      if (mensagem?.tipo !== "comando" || typeof mensagem.id !== "string") return;
-      fila = fila.then(() => cumprir(socket, mensagem)).catch(() => {});
+      if (conexao !== socket) return;
+      if (mensagem?.tipo === "conectado") {
+        autenticada = true;
+        recuperar = mensagem.recuperacao === true;
+        recuperacaoAtiva = recuperar;
+        if (chaveResultados !== chave) {
+          chaveResultados = chave;
+          respostasPendentes.clear();
+          bytesRespostas = 0;
+        }
+        limparRespostas();
+        if (recuperar) {
+          for (const { texto } of respostasPendentes.values()) socket.send(texto);
+        }
+      } else if (autenticada && identificadorValido(mensagem?.id)) {
+        if (mensagem.tipo === "recebido") descartarResposta(mensagem.id);
+        if (mensagem.tipo === "comando") enfileirar(() => cumprir(socket, chave, mensagem, recuperar));
+      }
     });
     socket.addEventListener("error", () => socket.close());
     socket.addEventListener("close", () => {
       clearInterval(pulso);
       if (conexao === socket) {
         conexao = null;
-        fila = fila.then(desmarcarControle).catch(() => {});
+        autenticada = false;
+        recuperacaoAtiva = false;
+        enfileirar(async () => {
+          await encerrarVisao();
+          await desmarcarControle();
+        });
       }
       tentarDepois();
     });

@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { once } from "node:events";
 import { mkdir, mkdtemp, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -9,24 +11,13 @@ import { rodarControle } from "../src/agente/cli.js";
 import { criarServidor, escutarLocal } from "../src/agente/ponte.js";
 import { CAMINHO_CONTROLE, validarComando } from "../src/extensao/protocolo-controle.js";
 
-test("o controlador aceita apenas operações tipadas e endereços web", () => {
-  assert.throws(() => validarComando({ operacao: "avaliar", texto: "alert(1)" }));
-  assert.throws(() => validarComando({ operacao: "abrir", url: "file:///C:/privado" }));
-  assert.throws(() => validarComando({ operacao: "focar" }));
-  assert.equal(validarComando({ operacao: "estado", navegador: "brave" }).navegador, "brave");
-  assert.throws(() => validarComando({ operacao: "estado", navegador: "outro" }), /brave/);
-  assert.throws(() => validarComando({ operacao: "clicar", aba: 1, controle: 1 }));
-  assert.deepEqual(validarComando({ operacao: "liberar", aba: 4 }), { operacao: "liberar", aba: 4 });
-  assert.equal(validarComando({ operacao: "abrir", url: "https://example.invalid" }).url, "https://example.invalid/");
-});
-
-test("o canal local entrega uma ação só à extensão autenticada", async t => {
+async function iniciarControleTeste(t, opcoes) {
   await mkdir(".abaqui", { recursive: true });
   const pasta = await mkdtemp(join(".abaqui", "controle-teste-"));
   const identidade = pathToFileURL(join(pasta, "identidade.json"));
   const endereco = ENDERECO_CONTROLE + "-" + pasta.split("-").at(-1);
   const origem = "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-  const controle = criarControle({ endereco, identidade });
+  const controle = criarControle({ endereco, identidade, ...opcoes });
   const servidor = criarServidor({ origem, controlador: controle });
   await escutarLocal(servidor, 0);
   await controle.escutar();
@@ -37,6 +28,65 @@ test("o canal local entrega uma ação só à extensão autenticada", async t =>
   });
   const { chave } = JSON.parse(await readFile(identidade, "utf8"));
   const url = "ws://127.0.0.1:" + servidor.address().port + CAMINHO_CONTROLE;
+  return { cliente: { endereco, identidade }, origem, chave, url };
+}
+
+async function proximaMensagem(socket) {
+  const [dados] = await once(socket, "message");
+  return JSON.parse(dados.toString());
+}
+
+async function conectarExtensao({ origem, chave, url }, sessao) {
+  const extensao = new WebSocket(url, { origin: origem });
+  await once(extensao, "open");
+  const resposta = proximaMensagem(extensao);
+  extensao.send(JSON.stringify({ tipo: "inicio", chave, navegador: "edge", sessao }));
+  assert.deepEqual(await resposta, sessao ? { tipo: "conectado", recuperacao: true } : { tipo: "conectado" });
+  return extensao;
+}
+
+async function confirmar(extensao, id, resposta) {
+  const recibo = proximaMensagem(extensao);
+  extensao.send(JSON.stringify({ tipo: "resultado", id, ...resposta }));
+  assert.deepEqual(await recibo, { tipo: "recebido", id });
+}
+
+test("o controlador aceita apenas operações tipadas e endereços web", () => {
+  assert.throws(() => validarComando({ operacao: "avaliar", texto: "alert(1)" }));
+  assert.throws(() => validarComando({ operacao: "abrir", url: "file:///C:/privado" }));
+  assert.throws(() => validarComando({ operacao: "focar" }));
+  assert.equal(validarComando({ operacao: "estado", navegador: "brave" }).navegador, "brave");
+  assert.throws(() => validarComando({ operacao: "estado", navegador: "outro" }), /brave/);
+  assert.throws(() => validarComando({ operacao: "clicar", aba: 1, controle: 1 }));
+  assert.deepEqual(validarComando({ operacao: "liberar", aba: 4 }), { operacao: "liberar", aba: 4 });
+  assert.deepEqual(validarComando({ operacao: "devolver", aba: 4 }), { operacao: "devolver", aba: 4 });
+  assert.deepEqual(validarComando({ operacao: "capturar", aba: 4 }), { operacao: "capturar", aba: 4 });
+  const ponto = { operacao: "clicar-ponto", aba: 4, captura: "0f24671f-2882-42c5-8c55-916557e70864", x: 0, y: 20 };
+  assert.deepEqual(validarComando(ponto), ponto);
+  assert.throws(() => validarComando({ ...ponto, x: -1 }), /inválido para x/);
+  assert.throws(() => validarComando({ ...ponto, captura: "inválida" }), /comando capturar/);
+  assert.throws(() => validarComando({ operacao: "consultar", id: "inválido" }), /--id/);
+  assert.deepEqual(validarComando({ operacao: "consultar", id: ponto.captura.toUpperCase() }), { operacao: "consultar", id: ponto.captura });
+  assert.equal(validarComando({ operacao: "abrir", url: "https://example.invalid" }).url, "https://example.invalid/");
+});
+
+test("a continuação e a rolagem interna exigem referências da aba", () => {
+  const id = "0f24671f-2882-42c5-8c55-916557e70864";
+  const ler = { operacao: "ler", aba: 4, continuar: id, conteudo: false };
+  assert.deepEqual(validarComando(ler), ler);
+  assert.throws(() => validarComando({ ...ler, aba: undefined }), /comando ler/);
+  assert.throws(() => validarComando({ ...ler, continuar: "incorreto" }), /comando ler/);
+  const rolar = { operacao: "rolar", aba: 4, paineis: id, painel: 2, pixels: -500 };
+  assert.deepEqual(validarComando(rolar), rolar);
+  assert.throws(() => validarComando({ ...rolar, aba: undefined }), /comando paineis/);
+  assert.throws(() => validarComando({ ...rolar, paineis: undefined }), /comando paineis/);
+  assert.throws(() => validarComando({ ...rolar, painel: 0 }), /inválido para painel/);
+  assert.deepEqual(validarComando({ operacao: "rolar" }), { operacao: "rolar", pixels: 500 });
+});
+
+test("o canal local entrega uma ação só à extensão autenticada", async t => {
+  const ambiente = await iniciarControleTeste(t);
+  const { cliente, origem, url } = ambiente;
 
   const externa = new WebSocket(url, { origin: "https://externo.invalid" });
   await new Promise(resolve => externa.once("error", erro => {
@@ -50,15 +100,8 @@ test("o canal local entrega uma ação só à extensão autenticada", async t =>
     falsa.once("close", codigo => { assert.equal(codigo, 1008); resolve(); });
   });
 
-  const cliente = { endereco, identidade };
   await assert.rejects(rodarControle({ operacao: "focar", busca: "Relatório" }, cliente), /ainda não conectou/);
-  const extensao = new WebSocket(url, { origin: origem });
-  await new Promise((resolve, reject) => {
-    extensao.once("error", reject);
-    extensao.once("open", () => {
-      extensao.send(JSON.stringify({ tipo: "inicio", chave, navegador: "edge" }), resolve);
-    });
-  });
+  const extensao = await conectarExtensao(ambiente);
 
   const limite = Date.now() + 3000;
   let estado;
@@ -78,4 +121,68 @@ test("o canal local entrega uma ação só à extensão autenticada", async t =>
     operacao: "focar", navegador: "edge", url: "https://example.invalid/relatorio"
   }, cliente);
   assert.deepEqual(resposta, { aba: 9, ativa: true });
+});
+
+test("a consulta recupera a confirmação da mesma sessão depois da desconexão", { timeout: 5000 }, async t => {
+  const ambiente = await iniciarControleTeste(t);
+  const sessao = randomUUID();
+  const extensao = await conectarExtensao(ambiente, sessao);
+  const comando = { operacao: "rolar", aba: 9, navegador: "edge" };
+  const pedido = proximaMensagem(extensao);
+  const operacao = rodarControle(comando, ambiente.cliente).catch(erro => erro);
+  const { id } = await pedido;
+  const consultar = () => rodarControle({ operacao: "consultar", id }, ambiente.cliente);
+  const registro = { id, ...comando };
+  assert.deepEqual(await consultar(), { ...registro, estado: "pendente" });
+
+  extensao.terminate();
+  const erro = await operacao;
+  assert.match(erro.message, new RegExp("rolar.*edge.*aba 9.*consultar --id " + id));
+  assert.deepEqual(erro.pendencia, { ...registro, estado: "indeterminada" });
+  assert.match((await consultar()).erro, /se desconectou/);
+
+  const outroPerfil = await conectarExtensao(ambiente, randomUUID());
+  await confirmar(outroPerfil, id, { resultado: { aba: 42, executada: true } });
+  assert.equal((await consultar()).estado, "indeterminada");
+
+  const reconectada = await conectarExtensao(ambiente, sessao);
+  const recebidas = [];
+  reconectada.on("message", dados => recebidas.push(JSON.parse(dados.toString()).tipo));
+  const resultado = { aba: 9, executada: true };
+  await confirmar(reconectada, id, { resultado });
+  assert.deepEqual(await consultar(), { ...registro, estado: "concluida", resultado });
+  assert.deepEqual(recebidas, ["recebido"]);
+  const desconhecido = randomUUID();
+  assert.deepEqual(await rodarControle({ operacao: "consultar", id: desconhecido }, ambiente.cliente), {
+    id: desconhecido, estado: "desconhecida"
+  });
+});
+
+test("o prazo da CLI e a interrupção do cliente preservam resultados posteriores", { timeout: 5000 }, async t => {
+  const ambiente = await iniciarControleTeste(t, { tempoResposta: 700 });
+  const extensao = await conectarExtensao(ambiente, randomUUID());
+  const comando = { operacao: "rolar", aba: 9 };
+  const consultar = id => rodarControle({ operacao: "consultar", id }, ambiente.cliente);
+
+  const pedidoLento = proximaMensagem(extensao);
+  const lenta = rodarControle(comando, ambiente.cliente).catch(erro => erro);
+  const { id: lento } = await pedidoLento;
+  assert.match((await lenta).message, /não confirmou.*consultar --id/);
+  assert.equal((await consultar(lento)).estado, "indeterminada");
+  await confirmar(extensao, lento, {});
+  assert.equal((await consultar(lento)).estado, "indeterminada");
+  await confirmar(extensao, lento, { erro: "O comando venceu antes de ser executado." });
+  assert.deepEqual(await consultar(lento), {
+    id: lento, ...comando, navegador: "edge", estado: "erro", erro: "O comando venceu antes de ser executado."
+  });
+
+  const cancelamento = new AbortController();
+  const pedidoCancelado = proximaMensagem(extensao);
+  const cancelada = rodarControle(comando, { ...ambiente.cliente, sinal: cancelamento.signal }).catch(erro => erro);
+  const { id: cancelado } = await pedidoCancelado;
+  cancelamento.abort();
+  assert.equal((await cancelada).pendencia.id, cancelado);
+  const resultado = { aba: 9, executada: true };
+  await confirmar(extensao, cancelado, { resultado });
+  assert.deepEqual(await consultar(cancelado), { id: cancelado, ...comando, navegador: "edge", estado: "concluida", resultado });
 });
