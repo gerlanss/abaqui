@@ -1,12 +1,51 @@
+<p align="center">
+  <img src="src/extensao/icones/abaqui-128.png" alt="Abaqui logo" width="128">
+</p>
+
 # Abaqui
 
-Apoie o projeto no Ko-fi: https://ko-fi.com/otimitare
+**[☕ Support on Ko-fi](https://ko-fi.com/otimitare)**
 
-O Abaqui controla páginas web no Edge, no Chrome e no Brave por comandos locais. O painel lateral também oferece um agente com modelo local que lê a página, executa interações solicitadas e permite pausar ou encerrar a tarefa.
+![Version](https://img.shields.io/badge/version-0.2.5-blue)
+![Node.js](https://img.shields.io/badge/node-%3E%3D22-green)
+![Ollama](https://img.shields.io/badge/Ollama-local-orange)
+![Platform](https://img.shields.io/badge/platform-Windows-blue)
 
-## Rodar no Windows
+Local AI browser agent with Ollama: browser automation for Microsoft Edge, Chrome and Brave on Windows, as a Chrome extension with a side panel — local LLM, privacy first, no cloud.
 
-O projeto requer Node.js 22 ou posterior, Ollama no PATH e um navegador com suporte à barra lateral de extensões.
+## What it is
+
+Abaqui controls web pages in Edge, Chrome and Brave with local commands. The side panel also offers an agent powered by a local model: it reads the page, runs the interactions you ask for, and lets you pause or stop the task.
+
+Everything runs on your own machine. The model is local (Ollama), the bridge is local (`127.0.0.1`), and no page content is sent to a cloud service.
+
+## Who is this for?
+
+- People who want a browser agent that works with a local LLM and keeps their browsing private.
+- Windows users of Edge, Chrome or Brave who want to automate repetitive page tasks — reading, clicking, filling in forms, selecting options, scrolling — without giving a cloud service access to their tabs.
+- Developers and coding-agent users who want to drive a real browser from a local CLI (`node src/agente/cli.js`) or from the `$abaqui` skill in Codex.
+
+## What it does
+
+- **Side-panel agent (local LLM):** reads the current tab, answers questions about its content, and performs the interactions you explicitly request. Common actions you ask for directly run right away; the panel asks for confirmation when an action goes beyond the clear request or involves a submission or a relevant side effect.
+- **Browser controller (CLI):** a local CLI drives real tabs — `abrir`, `ler`, `clicar`, `preencher`, `selecionar`, `rolar`, `focar`, `abas`, `estado` and `liberar`. The client talks over a Windows pipe, and the extension authenticates the extension and the client with a temporary local identity (ignored by Git).
+- **Three browsers, one bridge:** a single `npm start` serves Edge, Chrome and Brave at the same time. Load the same extension folder in each browser you want to use.
+- **Visible control:** the green Abaqui icon gets an **ON** badge on the tab under control, an indicator also appears inside the page, and the pointer stays visible while in control — it moves to the target before clicking, filling in or selecting. Tabs opened by the controller join the **Abaqui** tab group.
+- **Small local model:** runs with `qwen2.5:1.5b` via Ollama, on a dedicated local Ollama instance started by `npm start`.
+
+## How it is different
+
+Other local browser agents with Ollama exist (for example WebBrain, Tabhaus and WebOperator). Abaqui is built around a few specific choices:
+
+- **Windows-native:** the controller speaks to the browsers through local Windows pipes and a local CLI, with no cloud component at any step.
+- **One bridge, three browsers:** a single local bridge serves Edge, Chrome and Brave simultaneously, instead of one agent per browser.
+- **Small model, local by default:** it runs on the small `qwen2.5:1.5b` model and the inference session disables Ollama's cloud, redirecting external HTTP traffic to a local address with no service.
+- **You can see what it does:** the pointer visibly moves to its target before every click, fill or selection, and the tab carries an **ON** badge while under control.
+- **Confirmation where it matters:** actions outside the clear request, and submissions or actions with a relevant effect, ask for confirmation before running.
+
+## Quick start
+
+Requires Node.js 22 or later, Ollama on the PATH, and a browser that supports extension side panels. Runs on Windows.
 
 ```powershell
 git clone https://github.com/gerlanss/abaqui.git
@@ -16,18 +55,18 @@ npm run preparar
 npm start
 ```
 
-`npm run preparar` baixa os pesos públicos de `qwen2.5:1.5b` para `.abaqui/modelos`. Rode essa etapa uma vez por modelo. `npm start` inicia a ponte e uma instância dedicada do Ollama que roda em modo local.
+`npm run preparar` downloads the public weights of `qwen2.5:1.5b` into `.abaqui/modelos`. Run this step once per model. `npm start` starts the bridge and a dedicated Ollama instance running in local mode.
 
-1. Abra `edge://extensions`, `chrome://extensions` ou `brave://extensions`, habilite **Modo do desenvolvedor**, clique em **Carregar sem compactação** e escolha a pasta `src/extensao` na raiz do clone. Para atualizar a extensão carregada, use **Recarregar** no cartão do Abaqui.
-2. Abra `http://127.0.0.1:17661/demo`. Clique no ícone do Abaqui na barra do navegador para vincular essa aba.
-3. O painel se conecta automaticamente com o agente local. Peça **Seleciona novembro e me diz o total que aparece depois**.
-4. Clique em **Iniciar tarefa** e acompanhe o resultado do relatório fictício. Perguntas sobre o conteúdo usam a leitura da aba. Ações comuns pedidas explicitamente seguem direto. O painel pede confirmação quando a ação fica fora do pedido claro ou envolve um envio ou efeito relevante. **Ctrl+C** no terminal encerra a ponte e o modelo.
+1. Open `edge://extensions`, `chrome://extensions` or `brave://extensions`, enable **Developer mode**, click **Load unpacked** and choose the `src/extensao` folder at the root of the clone. To update the loaded extension, use **Reload** on the Abaqui card.
+2. Open `http://127.0.0.1:17661/demo`. Click the Abaqui icon in the browser toolbar to link this tab.
+3. The panel connects automatically to the local agent. Ask it, for example: **"Select November and tell me the total shown afterwards."**
+4. Click **Start task** and follow the result on the fictional report. Questions about the content use the tab reading. Common actions you explicitly request run directly. The panel asks for confirmation when the action goes beyond the clear request or involves a submission or a relevant effect. **Ctrl+C** in the terminal stops the bridge and the model.
 
-## Controlador de navegador
+## Browser controller (CLI)
 
-Carregue a extensão 0.2.5 da mesma pasta em cada navegador. Um único `npm start` atende Edge, Chrome e Brave ao mesmo tempo. Ao atualizar de uma versão anterior, reinicie o agente local e recarregue a extensão nos navegadores em que ela já estiver instalada.
+Load extension 0.2.5 from the same folder in each browser. A single `npm start` serves Edge, Chrome and Brave at the same time. When updating from an earlier version, restart the local agent and reload the extension in the browsers where it is already installed.
 
-`estado` lista os navegadores conectados. Use `--navegador edge`, `--navegador chrome` ou `--navegador brave` para escolher onde executar cada comando. Com apenas uma conexão, essa opção é opcional. O clique no ícone é usado para vincular uma aba ao painel do modelo local.
+`estado` lists the connected browsers. Use `--navegador edge`, `--navegador chrome` or `--navegador brave` to choose where each command runs. With only one connection, this option is optional. Clicking the toolbar icon links a tab to the local-model panel.
 
 ```powershell
 node src/agente/cli.js estado
@@ -35,38 +74,38 @@ node src/agente/cli.js abas --busca Abaqui --navegador brave
 node src/agente/cli.js focar --url http://127.0.0.1:17661/demo --navegador edge
 ```
 
-`abrir` navega para um endereço HTTP ou HTTPS. `ler` devolve o identificador da aba, uma referência temporária e os controles visíveis. Use esses identificadores em `clicar`, `preencher` ou `selecionar`. `rolar` recebe um valor em pixels. `node src/agente/cli.js --ajuda` mostra os argumentos.
+`abrir` navigates to an HTTP or HTTPS address. `ler` returns the tab identifier, a temporary reference and the visible controls. Use those identifiers in `clicar`, `preencher` or `selecionar`. `rolar` takes a value in pixels. `node src/agente/cli.js --ajuda` shows the arguments.
 
-O cliente fala por um pipe do Windows. O agente autentica a extensão e o cliente com uma identidade local temporária, ignorada pelo Git. As mensagens do navegador ficam no endereço `127.0.0.1`. `focar` retorna apenas o estado da aba. `ler --conteudo` entrega o texto visível ao processo que chamou o comando. Vários clientes locais podem enviar comandos. A extensão executa um por vez em cada navegador e uma nova leitura da mesma aba atualiza a referência usada nas interações.
+The client speaks over a Windows pipe. The agent authenticates the extension and the client with a temporary local identity, ignored by Git. Browser messages stay at `127.0.0.1`. `focar` returns only the tab state. `ler --conteudo` delivers the visible text to the process that called the command. Several local clients can send commands. The extension runs one at a time per browser, and a fresh read of the same tab updates the reference used for interactions.
 
-O ícone verde do Abaqui recebe o selo **ON** na aba em controle. Um indicador também aparece dentro da página. O ponteiro fica visível durante o controle e se move até o alvo antes de clicar, preencher ou selecionar. As novas abas abertas pelo controlador entram no grupo **Abaqui**.
+The green Abaqui icon gets the **ON** badge on the tab under control. An indicator also appears inside the page. The pointer stays visible during control and moves to the target before clicking, filling in or selecting. New tabs opened by the controller join the **Abaqui** group.
 
-Ao terminar de usar uma aba, chame `liberar`. O comando fecha uma aba que o Abaqui abriu e que ainda está sob seu controle de grupo. Em uma aba existente, ele retira o indicador e o ponteiro e devolve o controle.
+When you are done with a tab, call `liberar`. The command closes a tab that Abaqui opened and that is still under its group control. On an existing tab, it removes the indicator and the pointer and returns control.
 
 ```powershell
 node src/agente/cli.js liberar --aba ID --navegador edge
 ```
 
-Com o agente desligado, a extensão aguarda o serviço local antes de abrir o WebSocket. `npm start` restabelece o agente e a extensão tenta se reconectar automaticamente.
+With the agent off, the extension waits for the local service before opening the WebSocket. `npm start` restarts the agent and the extension tries to reconnect automatically.
 
-Para iniciar só o controlador, use `node src/agente/iniciar.js --controlador`.
+To start only the controller, use `node src/agente/iniciar.js --controlador`.
 
 ## Skill
 
-Copie a pasta `skills/abaqui` para o diretório de skills do teu assistente. No Codex, chama `$abaqui` em um chat novo. A skill orienta o uso da CLI local e a escolha do navegador em cada comando. [Arquivo da skill](skills/abaqui/SKILL.md)
+Copy the `skills/abaqui` folder into your assistant's skills directory. In Codex, call `$abaqui` in a new chat. The skill guides the use of the local CLI and the choice of browser for each command. [Skill file](skills/abaqui/SKILL.md)
 
-## Acesso e privacidade
+## Privacy
 
-- O clique na barra concede acesso temporário à aba por `activeTab`. Ao trocar de origem, é preciso vincular a nova página. A extensão usa apenas o documento principal e limita os controles que o modelo pode escolher.
-- O painel e o agente se comunicam em `127.0.0.1`. A política da extensão bloqueia conexões com outros endereços. A ponte confere a origem da extensão e cria uma credencial temporária por sessão. O painel usa o clique na barra para vincular uma aba. Para o controlador, aplica-se o acesso a sites concedido pelo navegador ao carregar a extensão.
-- A sessão de inferência desativa a nuvem do Ollama e direciona o tráfego HTTP externo a um endereço local sem serviço. O modelo recebe texto limitado e rótulos dos controles. A credencial da sessão, os pedidos e os resultados ficam em memória na aplicação.
-- Clicar ou digitar em um site autorizado pode fazer o próprio site transmitir dados, conforme seu funcionamento. A confirmação mostra a ação, o valor de preenchimento e o destino quando disponível.
+- Clicking the toolbar icon grants temporary access to the tab via `activeTab`. When the origin changes, the new page must be linked. The extension uses only the main document and limits the controls the model can choose.
+- The panel and the agent communicate at `127.0.0.1`. The extension policy blocks connections to other addresses. The bridge checks the extension origin and creates a temporary credential per session. The panel uses the toolbar click to link a tab. For the controller, the site access granted by the browser when loading the extension applies.
+- The inference session disables Ollama's cloud and directs external HTTP traffic to a local address with no service. The model receives limited text and control labels. The session credential, requests and results stay in memory in the application.
+- Clicking or typing on an authorized site can make the site itself transmit data, as its own operation works. The confirmation shows the action, the fill value and the destination when available.
 
-## Verificar
+## Verify
 
-`npm test` valida a conexão automática, o escopo de rede, o fluxo do painel e a entrega autenticada de comandos. O contrato Sema está em `contratos/abaqui.sema`.
+`npm test` validates the automatic connection, the network scope, the panel flow and the authenticated delivery of commands. The Sema contract is in `contratos/abaqui.sema`.
 
-O teste de navegador usa um perfil isolado, tráfego HTTP externo bloqueado pelo proxy local de teste e o mesmo modelo do aplicativo. Para reproduzir, prepare o modelo, encerre `npm start` e use os comandos abaixo.
+The browser test uses an isolated profile, external HTTP traffic blocked by the local test proxy, and the same model as the application. To reproduce it, prepare the model, stop `npm start` and run the commands below.
 
 ```powershell
 npm install --prefix .abaqui/ferramentas --cache .abaqui/cache-npm --no-audit --no-fund playwright
@@ -78,4 +117,4 @@ node testes/controlador-navegador.js
 node testes/controlador-navegador.js --todos
 ```
 
-O teste do controlador com `--todos` usa os três navegadores instalados, em perfis isolados conectados à mesma instância de teste. No teste `navegador.js`, `--agente-ativo` usa o agente local já em execução.
+The controller test with `--todos` uses the three installed browsers, in isolated profiles connected to the same test instance. In the `navegador.js` test, `--agente-ativo` uses the local agent already running.
