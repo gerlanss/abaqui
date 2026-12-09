@@ -1,5 +1,7 @@
 # Abaqui
 
+Apoie o projeto no Ko-fi: https://ko-fi.com/otimitare
+
 O Abaqui controla páginas web no Edge, no Chrome e no Brave por comandos locais. O painel lateral também oferece um agente com modelo local que lê a página, executa interações solicitadas e permite pausar ou encerrar a tarefa.
 
 ## Rodar no Windows
