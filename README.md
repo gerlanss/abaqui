@@ -1,5 +1,7 @@
 # Abaqui
 
+Apoie o projeto no Ko-fi: https://ko-fi.com/otimitare
+
 O Abaqui controla páginas web no Edge, no Chrome e no Brave por comandos locais. O painel lateral também oferece um agente com modelo local que lê a página, executa interações solicitadas e permite pausar ou encerrar a tarefa.
 
 ## Rodar no Windows
@@ -77,7 +79,3 @@ node testes/controlador-navegador.js --todos
 ```
 
 O teste do controlador com `--todos` usa os três navegadores instalados, em perfis isolados conectados à mesma instância de teste. No teste `navegador.js`, `--agente-ativo` usa o agente local já em execução.
-
-## Apoio
-
-Se o Abaqui te ajuda, apoie o projeto no Ko-fi: https://ko-fi.com/otimitare
