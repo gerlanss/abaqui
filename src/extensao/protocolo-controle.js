@@ -7,6 +7,7 @@ export const ARQUIVO_IDENTIDADE = "identidade-controlador.json";
 export const VALIDADE_RESULTADO = 120000;
 export const LIMITE_RESULTADOS = 100;
 export const LIMITE_BYTES_RESULTADOS = 8 * 1024 * 1024;
+export const LIMITE_NOME_TAREFA = 60;
 export const OPERACOES = Object.freeze(["estado", "consultar", "abas", "focar", "abrir", "ler", "paineis", "rolar", "capturar", "clicar-ponto", "clicar", "preencher", "selecionar", "devolver", "liberar"]);
 export const NAVEGADORES = Object.freeze(["edge", "chrome", "brave", "chromium"]);
 const interacoes = new Set(["clicar", "preencher", "selecionar"]);
@@ -32,6 +33,14 @@ function inteiro(valor, campo, minimo, maximo) {
 export function validarComando(dados) {
   if (!dados || !OPERACOES.includes(dados.operacao)) throw new Error("Operação desconhecida. Use --ajuda.");
   const comando = { operacao: dados.operacao };
+  if (dados.tarefa !== undefined) {
+    if (!["abrir", "focar"].includes(comando.operacao)) throw new Error("Use --tarefa com abrir ou focar.");
+    const tarefa = typeof dados.tarefa === "string" && dados.tarefa.replace(/\s+/gu, " ").trim();
+    if (!tarefa || Array.from(tarefa).length > LIMITE_NOME_TAREFA) {
+      throw new Error("Informe um nome de tarefa de 1 a " + LIMITE_NOME_TAREFA + " caracteres.");
+    }
+    comando.tarefa = tarefa;
+  }
   if (comando.operacao === "consultar") {
     if (!identificadorValido(dados.id)) throw new Error("Informe o identificador da operação com --id.");
     return { ...comando, id: dados.id.toLowerCase() };

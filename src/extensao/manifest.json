@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Abaqui",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "minimum_chrome_version": "116",
   "description": "Ponte local entre o navegador e o teu assistente de IA.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAmKjZLu39AOKwtAlsDKAbQh707MC44XY1/2HazOwunxymO9icqf4oJfraJr0CyFMSiQormSpMIsnnmu37ciqRSylNM3ioLf2ntx0VGR8yXO0NpHrnmxlbwSMbKexEGgifPCPxdgn0iKjk4Ou2CWyMnfm/5V5OvFWLz3ZJiVGm3vv+0DtdllNq9EKs96D6CbdW1vKd+7FSYg2txLa7+iq8lpulmfETU9NH5l2E8WDAn/tjnLddw3rbleEkYGeiQf7q4U1iYHUj8Lb/UwmIv6B2wR8arXC3n3WD+JMc9hxD80GgXRU4kz4hFAsnvb+LxgidQ7pZLMmvpHJJAjGdTpTdDQIDAQAB",

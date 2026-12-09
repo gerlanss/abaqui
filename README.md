@@ -6,7 +6,7 @@
 
 **[☕ Support on Ko-fi](https://ko-fi.com/otimitare)**
 
-![Version](https://img.shields.io/badge/version-0.5.0-blue)
+![Version](https://img.shields.io/badge/version-0.6.0-blue)
 ![Node.js](https://img.shields.io/badge/node-%3E%3D22-green)
 ![Platform](https://img.shields.io/badge/platform-Windows-blue)
 
@@ -21,7 +21,7 @@ Requires Node.js 22 or later and a browser with extension side panel support. On
 ```powershell
 git clone https://github.com/gerlanss/abaqui.git
 Set-Location abaqui
-npm ci
+npm run instalar
 npm start
 ```
 
@@ -29,11 +29,17 @@ npm start
 2. Enable **Developer mode**, choose **Load unpacked** and select `src/extensao` from this repository.
 3. Open the side panel from the Abaqui toolbar icon and check **Conexão local**. Try the fictional orders report at `http://127.0.0.1:17661/demo`.
 
-When updating, restart the bridge and use **Reload** on the extension card. **Ctrl+C** stops the bridge.
+Run `npm run instalar` again after updating the checkout. Restart the bridge and use **Reload** on the extension card. **Ctrl+C** stops the bridge.
 
 ## Use with an assistant
 
-Copy `skills/abaqui` into your assistant's skills directory. In Codex, call `$abaqui` in a new chat. [Skill file](skills/abaqui/SKILL.md)
+`npm run instalar` installs the Node dependencies and installs or updates the Abaqui skill under `$CODEX_HOME/skills`, or `~/.codex/skills` by default. It records the current checkout path so the skill can find the CLI. In Codex, call `$abaqui` in a new chat. [Skill file](skills/abaqui/SKILL.md)
+
+To install only the skill from PowerShell, run `npm.cmd run instalar -- --so-skill`. For another assistant, point `--destino` to its skills directory. The installer adds the `abaqui` folder there.
+
+```powershell
+npm.cmd run instalar -- --so-skill --destino "C:\path\to\skills"
+```
 
 `estado` lists connected browsers. If more than one is connected, choose one with `--navegador edge`, `--navegador chrome` or `--navegador brave`. Run `node src/agente/cli.js --ajuda` for the available commands.
 
@@ -51,6 +57,17 @@ Each response includes up to 36 controls and, when requested, up to 4,500 charac
 ```powershell
 node src/agente/cli.js ler --aba ID --continuar UUID --navegador edge
 ```
+
+## Name tab groups by task
+
+Use `abrir --tarefa` with a short name that describes the work. Tabs opened with the same task in the same browser window share a group, even when the work spans multiple sites. Without a task name, Abaqui groups new tabs by site and uses the page title when available.
+
+```powershell
+node src/agente/cli.js abrir --url http://127.0.0.1:17661/demo --tarefa "Revisão de entregas" --navegador edge
+node src/agente/cli.js focar --aba ID --tarefa "Revisão de entregas" --navegador edge
+```
+
+Use `focar --tarefa` on a tab in an existing group to give the group a task name. If the task already has another Abaqui group in the same window, a selected tab managed by Abaqui moves to that group.
 
 ## Scroll a window or an inner panel
 
@@ -85,7 +102,7 @@ For a point click, use the latest capture ID and coordinates in JPEG pixels, mea
 
 ## Return control of the tab
 
-The **ON** badge, the in-page indicator and the pointer show which tab Abaqui controls. **Devolver controle** in the panel ends visual control and keeps the tab open. In the CLI, `devolver` does the same. `liberar` can close a tab Abaqui opened and still manages. New tabs opened by Abaqui join its browser tab group.
+The **ON** badge, the in-page indicator and the pointer show which tab Abaqui controls. **Devolver controle** in the panel ends visual control and keeps the tab open. In the CLI, `devolver` does the same. `liberar` can close a tab Abaqui opened and still manages.
 
 ## Privacy
 

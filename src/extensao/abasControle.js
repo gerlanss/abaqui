@@ -1,7 +1,7 @@
 // SEMA-GOVERNED: contratos/abaqui.sema
 // Descrição: Marca a aba controlada e acompanha apenas as abas criadas pelo Abaqui.
 import { marcarNaPagina } from "./aba.js";
-import { urlWeb } from "./protocolo-controle.js";
+import { LIMITE_NOME_TAREFA, urlWeb } from "./protocolo-controle.js";
 
 const chaveEstado = "abaquiAbasControlador";
 const semGrupo = -1;
@@ -17,7 +17,11 @@ const pronto = chrome.storage.session.get(chaveEstado).then(dados => {
   controlada = anterior.controlada;
   posicaoPonteiro = anterior.posicaoPonteiro ?? null;
   for (const [aba, grupo] of anterior.abertas) abertas.set(aba, grupo);
-  for (const [janela, grupo] of anterior.grupos) grupos.set(janela, grupo);
+  for (const [id, registro] of anterior.grupos) {
+    // A versão 0.5.0 guardava apenas o ID de um grupo por janela.
+    if (typeof registro === "number") grupos.set(registro, { janela: id });
+    else grupos.set(id, registro);
+  }
 });
 
 function salvar() {
@@ -86,21 +90,84 @@ export async function desmarcarControle() {
   await sinalizar(anterior);
 }
 
-export async function organizarAba(aba) {
-  await pronto;
-  const preferido = grupos.get(aba.windowId);
-  const existente = preferido === undefined ? null : await chrome.tabGroups.get(preferido).catch(() => null);
-  const opcoes = existente?.windowId === aba.windowId
-    ? { tabIds: aba.id, groupId: existente.id }
-    : { tabIds: aba.id, createProperties: { windowId: aba.windowId } };
+async function grupoDoContexto(janela, contexto) {
+  for (const [id, registro] of grupos) {
+    if (registro.janela !== janela || registro.contexto !== contexto) continue;
+    const grupo = await chrome.tabGroups.get(id).catch(() => null);
+    if (grupo?.windowId === janela) return grupo;
+    if (grupos.get(id) === registro) grupos.delete(id);
+  }
+  return null;
+}
 
-  const grupo = await chrome.tabs.group(opcoes).catch(() => semGrupo);
+async function usarTituloDaPagina(aba) {
+  if (aba.status !== "complete") return;
+  const id = abertas.get(aba.id);
+  const registro = grupos.get(id);
+  if (!registro?.provisorio || aba.groupId !== id) return;
+  const url = urlWeb(aba.url);
+  const titulo = Array.from((aba.title ?? "").replace(/\s+/g, " ").trim()).slice(0, LIMITE_NOME_TAREFA).join("");
+  if (!url || !titulo || titulo.startsWith(url.host) || titulo.includes("://")) return;
+
+  const grupo = await chrome.tabGroups.get(id).catch(() => null);
+  if (!grupo || grupos.get(id) !== registro) return;
+  // Um nome escolhido no navegador tem precedência sobre o título automático.
+  const { provisorio, ...definitivo } = registro;
+  grupos.set(id, definitivo);
+  if (grupo.title === provisorio) await chrome.tabGroups.update(id, { title: titulo }).catch(() => {});
+  await salvar();
+}
+
+export async function organizarAba(aba, endereco, tarefa) {
+  await pronto;
+  const url = new URL(endereco);
+  const contexto = tarefa ? "tarefa:" + tarefa : "site:" + url.origin;
+  const existente = await grupoDoContexto(aba.windowId, contexto);
+  const reaproveitado = existente && await chrome.tabs.group({ tabIds: aba.id, groupId: existente.id }).catch(() => null);
+  const grupo = reaproveitado ?? await chrome.tabs.group({
+    tabIds: aba.id, createProperties: { windowId: aba.windowId }
+  }).catch(() => semGrupo);
   abertas.set(aba.id, grupo);
-  if (grupo !== semGrupo) {
-    grupos.set(aba.windowId, grupo);
-    if (grupo !== existente?.id) await chrome.tabGroups.update(grupo, { title: "Abaqui", color: "green" }).catch(() => {});
+  if (grupo !== semGrupo && grupo !== reaproveitado) {
+    const titulo = tarefa ?? url.hostname;
+    await chrome.tabGroups.update(grupo, { title: titulo, color: "green" }).catch(() => {});
+    grupos.set(grupo, { janela: aba.windowId, contexto, provisorio: tarefa ? undefined : titulo });
+  }
+  if (!tarefa && grupo !== semGrupo) {
+    const carregada = await chrome.tabs.get(aba.id).catch(() => null);
+    if (carregada) await usarTituloDaPagina(carregada);
   }
   await salvar();
+  return grupo;
+}
+
+export async function aplicarTarefaAoGrupo(aba, tarefa) {
+  await pronto;
+  const grupo = aba.groupId ?? semGrupo;
+  if (grupo === semGrupo) throw new Error("A aba selecionada precisa estar em um grupo para mudar seu nome.");
+  const registro = grupos.get(grupo);
+  const acompanhada = abertas.get(aba.id) === grupo;
+  const contexto = "tarefa:" + tarefa;
+  if (registro && acompanhada) {
+    const existente = await grupoDoContexto(aba.windowId, contexto);
+    if (existente && existente.id !== grupo) {
+      const destino = await chrome.tabs.group({ tabIds: aba.id, groupId: existente.id });
+      abertas.set(aba.id, destino);
+      await salvar();
+      return destino;
+    }
+  }
+
+  // Grupos escolhidos explicitamente podem ser renomeados sem adquirir propriedade sobre suas abas.
+  const atualizado = registro && { janela: aba.windowId, contexto: acompanhada ? contexto : registro.contexto };
+  if (atualizado) grupos.set(grupo, atualizado);
+  try {
+    await chrome.tabGroups.update(grupo, { title: tarefa });
+  } catch (erro) {
+    if (atualizado && grupos.get(grupo) === atualizado) grupos.set(grupo, registro);
+    throw erro;
+  }
+  if (atualizado) await salvar();
   return grupo;
 }
 
@@ -143,10 +210,17 @@ export async function liberarAba(abaId, manterAberta = false) {
   return { aba: id, fechada: fechar };
 }
 
-chrome.tabs.onUpdated.addListener(async (id, mudanca) => {
-  if (!mudanca.url && mudanca.status !== "complete") return;
+chrome.tabs.onUpdated.addListener(async (id, mudanca, aba) => {
+  const carregada = mudanca.status === "complete";
+  if (!mudanca.url && !carregada && mudanca.title === undefined) return;
   await pronto;
-  if (controlada === id) await sinalizar(id);
+  if (carregada || mudanca.title !== undefined) await usarTituloDaPagina(aba);
+  if (controlada === id && (mudanca.url || carregada)) await sinalizar(id);
+});
+
+chrome.tabGroups.onRemoved.addListener(async grupo => {
+  await pronto;
+  if (grupos.delete(grupo.id)) await salvar();
 });
 
 chrome.tabs.onRemoved.addListener(async id => {

@@ -308,7 +308,7 @@ try {
   assert.equal(await seta.isVisible(), true);
   assert(posicaoNaJanela(await posicaoPonteiro(), principal.viewportSize()));
   assert(await principal.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-  const aberta = await executar("abrir", { url: destino + "/demo?teste=nova" });
+  const aberta = await executar("abrir", { url: destino + "/demo" });
   assert.notEqual(aberta.aba, foco.aba);
   assert(aberta.grupo >= 0);
   assert.equal(aberta.abertaPeloAbaqui, true);
@@ -325,15 +325,15 @@ try {
   const devolver = painel.getByRole("button", { name: "Devolver controle" });
   await devolver.waitFor({ state: "visible" });
   assert(await painel.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-  const grupoNativo = await painel.evaluate(grupo => chrome.tabGroups.get(grupo), segunda.grupo);
-  assert.equal(grupoNativo.title, "Abaqui");
+  await painel.waitForFunction(async grupo => (await chrome.tabGroups.get(grupo)).title === "Relatório de pedidos",
+    segunda.grupo, { polling: 100, timeout: 4000 });
   const original = (await executar("abas")).abas.find(aba => aba.aba === foco.aba);
   assert.equal(original.grupo, -1);
   assert.equal(original.abertaPeloAbaqui, false);
   assert.deepEqual(await executar("devolver", { aba: aberta.aba }), { aba: aberta.aba, fechada: false });
   const preservada = (await executar("abas")).abas.find(aba => aba.aba === aberta.aba);
   assert(preservada && !preservada.abertaPeloAbaqui && !preservada.controlada);
-  const paginaPreservada = navegador.pages().find(pagina => pagina.url() === destino + "/demo?teste=nova");
+  const paginaPreservada = navegador.pages().find(pagina => pagina.url() === destino + "/demo");
   assert(paginaPreservada);
   await paginaPreservada.close();
   assert.deepEqual(await executar("liberar"), { aba: segunda.aba, fechada: true });
@@ -385,7 +385,7 @@ try {
     document.body.append(iframe);
   });
   const tela = principal.frameLocator("#grafico-teste").locator("canvas");
-  await tela.evaluate(canvas => {
+  await tela.evaluate(async canvas => {
     const desenho = canvas.getContext("2d");
     desenho.fillStyle = "#fc5520";
     desenho.fillRect(0, 0, canvas.width, canvas.height);
@@ -393,6 +393,7 @@ try {
       canvas.dataset.cliques = String(Number(canvas.dataset.cliques ?? 0) + 1);
       canvas.dataset.confiavel = String(evento.isTrusted);
     });
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   });
 
   async function pontoDaImagem(quadro) {
@@ -437,7 +438,8 @@ try {
   });
   const seguinte = await executar("capturar", { aba: foco.aba, captura: primeiro.captura });
   const [vermelhoNovo, , azulNovo] = await corNaImagem(seguinte);
-  assert(vermelhoNovo < 90 && azulNovo > 170, "O novo quadro deve mostrar o gráfico atualizado.");
+  assert(vermelhoNovo < 90 && azulNovo > 170,
+    "O novo quadro deve mostrar o gráfico atualizado (R=" + vermelhoNovo + ", B=" + azulNovo + ").");
   assert.notEqual(seguinte.captura, primeiro.captura);
 
   const cliqueAntigo = { aba: foco.aba, captura: seguinte.captura, ...await pontoDaImagem(seguinte) };
@@ -459,6 +461,61 @@ try {
   await seta.waitFor({ state: "hidden" });
   await frente.close();
   console.log(versao.product + " · captura em sequência e clique no canvas em segundo plano, com a aba ativa preservada.");
+
+  const tituloGrupo = grupo => worker.evaluate(async id => (await chrome.tabGroups.get(id)).title, grupo);
+  const revisao = "Revisão · Entrega Clara";
+  const atendimento = "Atendimento do WhatsApp";
+  const resumo = await executar("abrir", { url: destino + "/demo", tarefa: revisao });
+  const detalhes = await executar("abrir", { url: destino + "/demo?teste=detalhes", tarefa: revisao });
+  const mensagem = await executar("abrir", { url: destino + "/demo?teste=mensagem", tarefa: atendimento });
+  assert.equal(detalhes.grupo, resumo.grupo);
+  assert.notEqual(mensagem.grupo, resumo.grupo);
+  assert.equal(await tituloGrupo(resumo.grupo), revisao);
+  assert.equal(await tituloGrupo(mensagem.grupo), atendimento);
+
+  const nomeRevisado = "Conferir relatório de pedidos";
+  const revisado = await executar("focar", { aba: resumo.aba, tarefa: nomeRevisado });
+  assert.equal(revisado.ativa, true);
+  assert.equal(await tituloGrupo(resumo.grupo), nomeRevisado);
+  const outraRevisao = await executar("abrir", { url: destino + "/demo?teste=conferencia", tarefa: nomeRevisado });
+  assert.equal(outraRevisao.grupo, resumo.grupo);
+  const movida = await executar("abrir", {
+    aba: detalhes.aba, url: destino + "/demo?teste=mensagem-ampliada", tarefa: atendimento
+  });
+  assert.equal(movida.grupo, mensagem.grupo);
+  const aposMover = (await executar("abas")).abas;
+  assert.equal(aposMover.find(aba => aba.aba === resumo.aba).grupo, resumo.grupo);
+  assert.equal(aposMover.find(aba => aba.aba === detalhes.aba).grupo, mensagem.grupo);
+  assert.equal(await tituloGrupo(mensagem.grupo), atendimento);
+
+  const grupoPessoal = await worker.evaluate(async aba => {
+    const grupo = await chrome.tabs.group({ tabIds: aba });
+    await chrome.tabGroups.update(grupo, { title: "Grupo pessoal" });
+    return grupo;
+  }, foco.aba);
+  await executar("focar", { aba: foco.aba });
+  assert.equal(await tituloGrupo(grupoPessoal), "Grupo pessoal");
+  const nomePessoal = "Revisão em grupo pessoal";
+  await executar("focar", { aba: foco.aba, tarefa: nomePessoal });
+  const abaPessoal = (await executar("abas")).abas.find(aba => aba.aba === foco.aba);
+  assert.equal(abaPessoal.grupo, grupoPessoal);
+  assert.equal(abaPessoal.ativa, true);
+  assert.equal(abaPessoal.abertaPeloAbaqui, false);
+  assert.equal(await tituloGrupo(grupoPessoal), nomePessoal);
+  const homonima = await executar("abrir", { url: destino + "/demo?teste=grupo-homonimo", tarefa: nomePessoal });
+  assert.notEqual(homonima.grupo, grupoPessoal);
+  assert.deepEqual(await executar("liberar", { aba: foco.aba }), { aba: foco.aba, fechada: false });
+  assert.equal(await tituloGrupo(grupoPessoal), nomePessoal);
+  await worker.evaluate(aba => chrome.tabs.ungroup(aba), foco.aba);
+  await assert.rejects(executar("focar", { aba: foco.aba, tarefa: nomePessoal }), /grupo/i);
+  const semGrupo = (await executar("abas")).abas.find(aba => aba.aba === foco.aba);
+  assert.equal(semGrupo.grupo, -1);
+  assert.equal(semGrupo.ativa, false);
+
+  for (const { aba } of [resumo, detalhes, mensagem, outraRevisao, homonima]) {
+    assert.deepEqual(await executar("liberar", { aba }), { aba, fechada: true });
+  }
+  console.log(versao.product + " · nomes por site e tarefa, transferência e preservação de grupos pessoais verificadas.");
 
   const paginada = await navegador.newPage();
   const urlPaginada = destino + "/demo?teste=leitura-paginada";

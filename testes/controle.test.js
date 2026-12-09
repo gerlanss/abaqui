@@ -70,6 +70,17 @@ test("o controlador aceita apenas operações tipadas e endereços web", () => {
   assert.equal(validarComando({ operacao: "abrir", url: "https://example.invalid" }).url, "https://example.invalid/");
 });
 
+test("abrir e focar aceitam um nome de tarefa curto", () => {
+  const abrir = validarComando({ operacao: "abrir", url: "https://example.invalid", tarefa: "  Revisão   · Entrega Clara  " });
+  assert.equal(abrir.tarefa, "Revisão · Entrega Clara");
+  const tarefaNoLimite = "📦".repeat(60);
+  assert.equal(validarComando({ operacao: "focar", aba: 4, tarefa: tarefaNoLimite }).tarefa, tarefaNoLimite);
+  for (const tarefa of [42, " \t ", "a".repeat(61)]) {
+    assert.throws(() => validarComando({ operacao: "abrir", url: "https://example.invalid", tarefa }), /nome de tarefa/);
+  }
+  assert.throws(() => validarComando({ operacao: "ler", aba: 4, tarefa: "Relatório" }), /abrir ou focar/);
+});
+
 test("a continuação e a rolagem interna exigem referências da aba", () => {
   const id = "0f24671f-2882-42c5-8c55-916557e70864";
   const ler = { operacao: "ler", aba: 4, continuar: id, conteudo: false };

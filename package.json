@@ -1,12 +1,13 @@
 {
   "name": "abaqui",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "private": true,
   "type": "module",
   "engines": {
     "node": ">=22"
   },
   "scripts": {
+    "instalar": "node scripts/instalar.js",
     "start": "node src/agente/iniciar.js",
     "abaqui": "node src/agente/cli.js",
     "test": "node --test testes/*.test.js"

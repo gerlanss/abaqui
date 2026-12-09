@@ -1,7 +1,9 @@
 // SEMA-GOVERNED: contratos/abaqui.sema
 // Descrição: Executa no navegador o comando recebido do agente local.
 import { executarAcao, lerAba, listarPaineisDaAba, rolarAba } from "./aba.js";
-import { abaEmControle, guardarPonteiro, liberarAba, marcarControle, organizarAba, situacaoAba } from "./abasControle.js";
+import {
+  abaEmControle, aplicarTarefaAoGrupo, guardarPonteiro, liberarAba, marcarControle, organizarAba, situacaoAba
+} from "./abasControle.js";
 import { urlWeb, validarComando } from "./protocolo-controle.js";
 import { capturarAba, clicarPonto, encerrarVisao, encerrarVisaoDeOutraAba, invalidarCaptura } from "./visual.js";
 
@@ -50,17 +52,19 @@ async function assumirControle(aba) {
   await marcarControle(aba);
 }
 
-async function focar(aba) {
+async function focar(aba, tarefa) {
+  const grupo = tarefa === undefined ? undefined : await aplicarTarefaAoGrupo(aba, tarefa);
   await chrome.tabs.update(aba.id, { active: true });
   const janela = await chrome.windows.update(aba.windowId, { focused: true });
   await assumirControle(aba);
   const [ativa] = await chrome.tabs.query({ active: true, windowId: aba.windowId });
-  return { aba: aba.id, ativa: ativa?.id === aba.id, janelaEmFoco: janela.focused === true };
+  return { aba: aba.id, ativa: ativa?.id === aba.id, janelaEmFoco: janela.focused === true, ...(grupo !== undefined && { grupo }) };
 }
 
 async function abrir(comando) {
   if (comando.aba) {
-    await resolverAba({ aba: comando.aba });
+    const existente = await resolverAba({ aba: comando.aba });
+    if (comando.tarefa !== undefined) await aplicarTarefaAoGrupo(existente, comando.tarefa);
     await encerrarVisao(comando.aba);
   }
   const aba = comando.aba
@@ -68,7 +72,7 @@ async function abrir(comando) {
     : await chrome.tabs.create({ url: comando.url, active: true });
   leituras.delete(aba.id);
   listasPaineis.delete(aba.id);
-  const grupo = comando.aba ? aba.groupId : await organizarAba(aba);
+  const grupo = comando.aba ? aba.groupId : await organizarAba(aba, comando.url, comando.tarefa);
   await assumirControle(aba);
   return { ...await dadosAba(await chrome.tabs.get(aba.id)), grupo };
 }
@@ -155,7 +159,7 @@ export async function executarComando(dados) {
   }
 
   const aba = await resolverAba(comando);
-  if (comando.operacao === "focar") return focar(aba);
+  if (comando.operacao === "focar") return focar(aba, comando.tarefa);
   const vinculo = { abaId: aba.id, origem: urlWeb(aba.url).origin };
   if (comando.operacao === "capturar") {
     if (!comando.captura) await assumirControle(aba);
