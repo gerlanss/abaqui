@@ -13,6 +13,10 @@
 
 Local AI browser agent with Ollama: browser automation for Microsoft Edge, Chrome and Brave on Windows, as a Chrome extension with a side panel — local LLM, privacy first, no cloud.
 
+> **Private by design:** Abaqui was built to be fully local — the model, the bridge and the panel all run on your machine, and nothing goes to the cloud. See [Privacy](#privacy).
+
+<!-- Screenshot of the side panel goes here once captured on Windows: docs/screenshot.png — real screenshot only, no mockups. -->
+
 ## What it is
 
 Abaqui controls web pages in Edge, Chrome and Brave with local commands. The side panel also offers an agent powered by a local model: it reads the page, runs the interactions you ask for, and lets you pause or stop the task.
@@ -35,11 +39,13 @@ Everything runs on your own machine. The model is local (Ollama), the bridge is 
 
 ## How it is different
 
-Other local browser agents with Ollama exist (for example WebBrain, Tabhaus and WebOperator). Abaqui is built around a few specific choices:
+Other local browser agents with Ollama exist (for example WebBrain, Tabhaus and WebOperator). Abaqui was created as a fully local alternative to browser agents that send data to the cloud, and is built around a few specific choices:
+
+- **Private by design:** nothing leaves your machine — no page content, prompts or results go to any cloud service. The inference session disables Ollama's cloud and redirects external HTTP traffic to a local address with no service.
 
 - **Windows-native:** the controller speaks to the browsers through local Windows pipes and a local CLI, with no cloud component at any step.
 - **One bridge, three browsers:** a single local bridge serves Edge, Chrome and Brave simultaneously, instead of one agent per browser.
-- **Small model, local by default:** it runs on the small `qwen2.5:1.5b` model and the inference session disables Ollama's cloud, redirecting external HTTP traffic to a local address with no service.
+- **Small model, local by default:** it runs on the small `qwen2.5:1.5b` model on a dedicated local Ollama instance.
 - **You can see what it does:** the pointer visibly moves to its target before every click, fill or selection, and the tab carries an **ON** badge while under control.
 - **Confirmation where it matters:** actions outside the clear request, and submissions or actions with a relevant effect, ask for confirmation before running.
 
@@ -96,9 +102,13 @@ Copy the `skills/abaqui` folder into your assistant's skills directory. In Codex
 
 ## Privacy
 
-- Clicking the toolbar icon grants temporary access to the tab via `activeTab`. When the origin changes, the new page must be linked. The extension uses only the main document and limits the controls the model can choose.
-- The panel and the agent communicate at `127.0.0.1`. The extension policy blocks connections to other addresses. The bridge checks the extension origin and creates a temporary credential per session. The panel uses the toolbar click to link a tab. For the controller, the site access granted by the browser when loading the extension applies.
-- The inference session disables Ollama's cloud and directs external HTTP traffic to a local address with no service. The model receives limited text and control labels. The session credential, requests and results stay in memory in the application.
+Privacy is the point of Abaqui: it is local and private by design.
+
+- **Nothing leaves your machine.** Page content, prompts and results never go to a cloud service. The panel and the agent communicate only at `127.0.0.1`, and the inference session disables Ollama's cloud, directing external HTTP traffic to a local address with no service.
+- **Session data stays in memory.** The session credential, requests and results live only in memory in the application — nothing is stored on disk or sent anywhere.
+- **Temporary tab access.** Clicking the toolbar icon grants temporary access to the tab via `activeTab`. When the origin changes, the new page must be linked. The extension uses only the main document and limits the controls the model can choose.
+- The extension policy blocks connections to other addresses. The bridge checks the extension origin and creates a temporary credential per session. The panel uses the toolbar click to link a tab. For the controller, the site access granted by the browser when loading the extension applies.
+- The model receives limited text and control labels.
 - Clicking or typing on an authorized site can make the site itself transmit data, as its own operation works. The confirmation shows the action, the fill value and the destination when available.
 
 ## Verify
