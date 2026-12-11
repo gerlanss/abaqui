@@ -119,3 +119,7 @@ node testes/controlador-navegador.js --todos
 ```
 
 `--todos` uses the installed copies of Edge, Chrome and Brave with the same test bridge.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
