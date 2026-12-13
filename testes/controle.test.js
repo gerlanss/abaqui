@@ -70,6 +70,22 @@ test("o controlador aceita apenas operações tipadas e endereços web", () => {
   assert.equal(validarComando({ operacao: "abrir", url: "https://example.invalid" }).url, "https://example.invalid/");
 });
 
+test("fechar exige uma aba explícita e valida a referência de leitura", () => {
+  const fechar = { operacao: "fechar", aba: 4 };
+  const comLeitura = { ...fechar, leitura: randomUUID(), navegador: "chrome" };
+  assert.deepEqual(validarComando(fechar), fechar);
+  assert.deepEqual(validarComando(validarComando(comLeitura)), comLeitura);
+  assert.throws(() => validarComando({ operacao: "fechar" }), /--aba/);
+  assert.throws(() => validarComando({ ...fechar, url: "https://example.invalid/" }), /--aba/);
+  assert.throws(() => validarComando({ ...fechar, busca: "teste" }), /--aba/);
+  assert.throws(() => validarComando({ ...fechar, leitura: "abc" }), /--leitura/);
+  assert.throws(() => validarComando({ ...fechar, ler: true }), /operação/);
+  for (const operacao of ["liberar", "devolver"]) {
+    assert.throws(() => validarComando({ operacao, url: "https://example.invalid/" }), /--aba/);
+    assert.throws(() => validarComando({ operacao, busca: "teste" }), /--aba/);
+  }
+});
+
 test("abrir e focar aceitam um nome de tarefa curto", () => {
   const abrir = validarComando({ operacao: "abrir", url: "https://example.invalid", tarefa: "  Revisão   · Entrega Clara  " });
   assert.equal(abrir.tarefa, "Revisão · Entrega Clara");

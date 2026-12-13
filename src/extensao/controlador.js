@@ -154,12 +154,17 @@ export async function executarComando(dados) {
     return { total: abas.length, abas: await Promise.all(abas.slice(0, 60).map(aba => dadosAba(aba, comando.detalhes))) };
   }
   if (comando.operacao === "abrir") return abrir(comando);
-  if (comando.operacao === "devolver" || comando.operacao === "liberar") {
+  if (["devolver", "liberar", "fechar"].includes(comando.operacao)) {
     const id = comando.aba ?? (await abaEmControle())?.id;
+    const leitura = comando.leitura && leituras.get(id);
+    if (comando.leitura && (leitura?.id !== comando.leitura || leitura.ate <= Date.now())) {
+      throw new Error("Leia a aba novamente antes de fechar. A leitura deve ser recente e da mesma aba, sem navegação posterior.");
+    }
+    const resultado = await liberarAba(id, comando.operacao, leitura);
     leituras.delete(id);
     listasPaineis.delete(id);
     if (id !== undefined) await encerrarVisao(id);
-    return liberarAba(id, comando.operacao === "devolver");
+    return resultado;
   }
   if (comando.operacao === "estado" || comando.operacao === "consultar") {
     throw new Error("Use o canal local para consultar o estado ou o resultado de uma operação.");
@@ -237,6 +242,10 @@ async function complementar(resultado, comando, origem, urlAnterior) {
   }
   return resultado;
 }
+
+chrome.tabs.onUpdated.addListener((aba, mudanca) => {
+  if (mudanca.url || mudanca.status === "loading") leituras.delete(aba);
+});
 
 chrome.tabs.onRemoved.addListener(aba => {
   leituras.delete(aba);

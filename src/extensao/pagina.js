@@ -497,6 +497,7 @@ export async function interagirPagina(comando) {
     };
     return {
       numero,
+      url: location.href,
       cortes,
       ...(texto && { texto: texto.conteudo }),
       controles: Array.from(itens, ([id, { descricao, elemento }]) => ({

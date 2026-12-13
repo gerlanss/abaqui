@@ -6,7 +6,7 @@
 
 **[☕ Support on Ko-fi](https://ko-fi.com/otimitare)**
 
-![Version](https://img.shields.io/badge/version-0.7.0-blue)
+![Version](https://img.shields.io/badge/version-0.8.0-blue)
 ![Node.js](https://img.shields.io/badge/node-%3E%3D22-green)
 ![Platform](https://img.shields.io/badge/platform-Windows-blue)
 
@@ -126,9 +126,25 @@ node src/agente/cli.js clicar-ponto --aba ID --captura UUID --x 640 --y 380 --na
 
 For a point click, use the latest capture ID and coordinates in JPEG pixels, measured from the top-left corner. A capture lasts up to 60 seconds (`validaAte`). Abaqui tolerates scroll drift below one CSS pixel. Capture again after a click, navigation, scrolling or a viewport change. The browser may show a debugger notice during visual control.
 
-## Return control of the tab
+## Close a tab or return control
 
-The **ON** badge, the in-page indicator and the pointer show which tab Abaqui controls. **Devolver controle** in the panel ends visual control and keeps the tab open. In the CLI, `devolver` does the same. `liberar` can close a tab Abaqui opened and still manages.
+The **ON** badge, in-page indicator and pointer show which tab Abaqui controls. Use the browser and tab ID from `abas`. The extension closes the specified tab directly, including in the background, without keyboard shortcuts or desktop control.
+
+| Command | Result |
+| --- | --- |
+| `devolver --aba ID` | Keeps the tab open and gives it back to the user. The panel's **Devolver controle** button does the same. |
+| `liberar --aba ID` | Closes a tab Abaqui opened and still manages. Returns any other tab to the user. |
+| `fechar --aba ID` | Closes a managed tab by ID. Reports an error if Abaqui cannot verify ownership. |
+| `fechar --aba ID --leitura UUID` | Closes a personal or previously returned tab when the user explicitly requests it. First run `ler --aba ID` and verify the target. |
+
+```powershell
+node src/agente/cli.js abas --busca relatorio --detalhes --navegador edge
+node src/agente/cli.js fechar --aba ID --navegador edge
+```
+
+Check `fechada` in the response. To close a temporary tab, use `liberar` or `fechar` directly. Calling `devolver` first releases ownership. A reading used for closing must be the latest one for the same tab, document and URL, and less than two minutes old.
+
+After an extension reload, Abaqui can recognize a managed tab by matching its tab, window, group and document IDs. It stores only those identifiers locally for this check and clears the record when the tab closes or is returned. Private browsing tabs are excluded from recovery. A matching title, group name or URL alone is insufficient.
 
 ## Privacy
 

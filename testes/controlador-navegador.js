@@ -63,11 +63,114 @@ async function iniciarNavegador(nome, caminhoRelativo) {
     ]
   });
   contextos.set(nome, navegador);
+  // No Chrome e no Brave, uma extensão local fica desativada ao recarregar
+  // se o perfil temporário não estiver no modo de desenvolvedor.
+  if (nome === "chrome" || nome === "brave") {
+    const guia = await navegador.newPage();
+    await guia.goto("chrome://extensions/");
+    const modo = guia.locator("#devMode");
+    await modo.waitFor({ state: "visible" });
+    if (!await modo.evaluate(botao => botao.checked)) await modo.click();
+    await guia.locator("#devMode[checked]").waitFor({ state: "visible" });
+    await guia.close();
+  }
   const cd = await navegador.browser().newBrowserCDPSession();
   const versao = await cd.send("Browser.getVersion");
   const carregada = await cd.send("Extensions.loadUnpacked", { path: extensao });
   assert.equal(carregada.id, new URL(origem).hostname);
   return { navegador, versao };
+}
+
+async function testarRecarga(nome, contexto, url) {
+  const chamar = (operacao, opcoes) => executar(operacao, { ...opcoes, navegador: nome });
+  const abrir = () => Promise.all([
+    contexto.waitForEvent("page"),
+    chamar("abrir", { url, tarefa: "Teste de recarga", ler: true })
+  ]);
+  const [temporaria, criada] = await abrir();
+  const [devolvida, outra] = await abrir();
+  assert(criada.leitura && criada.abertaPeloAbaqui && criada.grupo >= 0);
+  assert.equal(outra.grupo, criada.grupo);
+  assert.deepEqual(await chamar("devolver", { aba: outra.aba }), { aba: outra.aba, fechada: false });
+
+  // Mesmo endereço e mesmo grupo não bastam para uma aba pertencer ao Abaqui.
+  const pessoal = await contexto.newPage();
+  await pessoal.goto(url);
+  const daExtensao = worker => worker.url().startsWith(origem + "/");
+  const antigo = contexto.serviceWorkers().find(daExtensao);
+  const idPessoal = await antigo.evaluate(async grupo => {
+    const [aba] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+    await chrome.tabs.group({ tabIds: aba.id, groupId: grupo });
+    return aba.id;
+  }, criada.grupo);
+  assert(![criada.aba, outra.aba].includes(idPessoal));
+  await antigo.evaluate(async ({ idPessoal, criada, outra }) => {
+    const { abaquiAbasAuxiliares } = await chrome.storage.local.get("abaquiAbasAuxiliares");
+    const cache = new Map(abaquiAbasAuxiliares);
+    const auxiliar = cache.get(criada.aba);
+    if (cache.has(outra.aba) || !auxiliar?.documento ||
+        Object.keys(auxiliar).sort().join() !== "documento,grupo,janela") {
+      throw new Error("Registro de recuperação de abas inesperado.");
+    }
+    // Simule um ID de aba reutilizado com a mesma janela, o mesmo grupo e outra página.
+    cache.set(idPessoal, auxiliar);
+    await chrome.storage.local.set({ abaquiAbasAuxiliares: Array.from(cache) });
+  }, { idPessoal, criada, outra });
+
+  // O Playwright pode reutilizar a referência ao worker. Confira a recarga
+  // pelo fim da sessão da extensão, além de verificar a reconexão à ponte.
+  await antigo.evaluate(async () => {
+    await chrome.storage.session.set({ antesDaRecarga: true });
+    setTimeout(() => chrome.runtime.reload(), 50);
+  });
+  const limite = Date.now() + 12000;
+  while (true) {
+    const worker = contexto.serviceWorkers().find(daExtensao);
+    const novaSessao = worker && await worker.evaluate(async () =>
+      (await chrome.storage.session.get("antesDaRecarga")).antesDaRecarga === undefined
+    ).catch(() => false);
+    if (novaSessao && (await chamar("estado")).conectados.includes(nome)) break;
+    assert(Date.now() < limite, "A extensão não reconectou após a recarga em " + nome);
+    await esperar(100);
+  }
+
+  const { abas } = await chamar("abas");
+  const situacao = id => abas.find(item => item.aba === id);
+  assert.equal(situacao(criada.aba).abertaPeloAbaqui, true, "A aba temporária perdeu o vínculo em " + nome);
+  assert.equal(situacao(criada.aba).controlada, false);
+  const recuperadas = await contexto.serviceWorkers().find(daExtensao).evaluate(async () =>
+    (await chrome.storage.local.get("abaquiAbasAuxiliares")).abaquiAbasAuxiliares.map(([id]) => id));
+  assert(recuperadas.includes(criada.aba) && !recuperadas.includes(idPessoal));
+  for (const aba of [outra.aba, idPessoal]) {
+    assert.equal(situacao(aba).abertaPeloAbaqui, false);
+    assert.deepEqual(await chamar("liberar", { aba }), { aba, fechada: false });
+  }
+  assert.deepEqual(await chamar("liberar", { aba: criada.aba }), { aba: criada.aba, fechada: true });
+  if (!temporaria.isClosed()) await temporaria.waitForEvent("close", { timeout: 3000 });
+  assert(!devolvida.isClosed() && !pessoal.isClosed());
+  assert((await chamar("abas")).abas.some(item => item.aba === idPessoal && item.ativa));
+  await assert.rejects(chamar("fechar", { aba: outra.aba }), /--leitura/);
+  await assert.rejects(chamar("fechar", { aba: idPessoal }), /--leitura/);
+  const antiga = await chamar("ler", { aba: outra.aba });
+  await assert.rejects(chamar("fechar", { aba: idPessoal, leitura: antiga.leitura }), /mesma aba/);
+  await devolvida.reload();
+  await assert.rejects(chamar("fechar", { aba: outra.aba, leitura: antiga.leitura }), /documento mudou|sem navegação/i);
+  assert(!devolvida.isClosed());
+  const atual = await chamar("ler", { aba: outra.aba });
+  await devolvida.evaluate(() => history.pushState(null, "", "#outra"));
+  await assert.rejects(chamar("fechar", { aba: outra.aba, leitura: atual.leitura }), /aba mudou|sem navegação/i);
+  await devolvida.evaluate(() => history.replaceState(null, "", location.pathname));
+  await assert.rejects(chamar("fechar", { aba: outra.aba, leitura: atual.leitura }), /sem navegação/i);
+  const confirmada = await chamar("ler", { aba: outra.aba });
+  assert.deepEqual(await chamar("fechar", { aba: outra.aba, leitura: confirmada.leitura }), { aba: outra.aba, fechada: true });
+  if (!devolvida.isClosed()) await devolvida.waitForEvent("close", { timeout: 3000 });
+  assert((await chamar("abas")).abas.some(item => item.aba === idPessoal && item.ativa));
+  const [extra, auxiliar] = await abrir();
+  await pessoal.bringToFront();
+  assert.deepEqual(await chamar("fechar", { aba: auxiliar.aba }), { aba: auxiliar.aba, fechada: true });
+  if (!extra.isClosed()) await extra.waitForEvent("close", { timeout: 3000 });
+  assert((await chamar("abas")).abas.some(item => item.aba === idPessoal && item.ativa));
+  console.log(nome + " · recarga preservou as abas pessoal e devolvida e permitiu fechar a temporária em segundo plano.");
 }
 
 try {
@@ -731,6 +834,8 @@ try {
     }));
     console.log("Edge, Chrome e Brave · conexões e comandos simultâneos, seleção e grupos separados por navegador.");
   }
+
+  await Promise.all(Array.from(contextos, ([nome, contexto]) => testarRecarga(nome, contexto, destino + "/demo")));
 } finally {
   await Promise.all(Array.from(contextos.values(), contexto => contexto.close()));
   await controle.encerrar();

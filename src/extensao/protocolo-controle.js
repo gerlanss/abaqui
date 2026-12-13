@@ -10,7 +10,7 @@ export const LIMITE_BYTES_RESULTADOS = 8 * 1024 * 1024;
 export const LIMITE_NOME_TAREFA = 60;
 export const OPERACOES = Object.freeze([
   "estado", "consultar", "abas", "focar", "abrir", "ler", "paineis", "rolar", "capturar",
-  "clicar-ponto", "clicar", "preencher", "digitar", "selecionar", "devolver", "liberar"
+  "clicar-ponto", "clicar", "preencher", "digitar", "selecionar", "devolver", "liberar", "fechar"
 ]);
 export const NAVEGADORES = Object.freeze(["edge", "chrome", "brave", "chromium"]);
 const interacoes = new Set(["clicar", "preencher", "selecionar"]);
@@ -66,6 +66,19 @@ export function validarComando(dados) {
     comando.navegador = dados.navegador;
   }
   if (dados.aba !== undefined) comando.aba = inteiro(dados.aba, "aba", 1, Number.MAX_SAFE_INTEGER);
+  if (["devolver", "liberar"].includes(comando.operacao) && (dados.url !== undefined || dados.busca !== undefined)) {
+    throw new Error("Use --aba ID para devolver ou liberar uma aba, sem busca ou endereço.");
+  }
+  if (comando.operacao === "fechar") {
+    if (!comando.aba || dados.url !== undefined || dados.busca !== undefined) {
+      throw new Error("Para fechar, identifique uma única aba com --aba ID, sem busca ou endereço.");
+    }
+    if (dados.leitura !== undefined) {
+      if (!identificadorValido(dados.leitura)) throw new Error("Informe a leitura da aba com --leitura UUID.");
+      comando.leitura = dados.leitura;
+    }
+    return comando;
+  }
   if (dados.url !== undefined) {
     const url = typeof dados.url === "string" && dados.url.length <= 4096 && urlWeb(dados.url);
     if (!url) throw new Error("Informe um endereço HTTP ou HTTPS.");

@@ -135,6 +135,7 @@ async function main() {
       "  selecionar --aba ID --leitura ID --controle N --opcao N",
       "  devolver [--aba ID]   Devolve o controle e mantém a aba aberta.",
       "  liberar [--aba ID]    Fecha uma aba auxiliar aberta pelo Abaqui ou devolve uma aba existente.",
+      "  fechar --aba ID [--leitura UUID]   Fecha só a aba indicada, sem ativá-la. Abas pessoais ou devolvidas exigem uma leitura recente.",
       "Acrescente --ler [--conteudo] [--formulario] ou --capturar às ações para conferir o resultado.",
       "Escolha o destino com --navegador <" + NAVEGADORES.join("|") + ">."
     ].join("\n"));

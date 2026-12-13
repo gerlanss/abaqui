@@ -4,25 +4,72 @@ import { marcarNaPagina } from "./aba.js";
 import { LIMITE_NOME_TAREFA, urlWeb } from "./protocolo-controle.js";
 
 const chaveEstado = "abaquiAbasControlador";
+const chaveAuxiliares = "abaquiAbasAuxiliares";
 const semGrupo = -1;
 let controlada = null;
 let posicaoPonteiro = null;
 let filaSinalizacao = Promise.resolve();
 const abertas = new Map();
 const grupos = new Map();
+const auxiliares = new Map();
 
-const pronto = chrome.storage.session.get(chaveEstado).then(dados => {
+// O navegador apaga storage.session ao recarregar a extensão. O registro local
+// guarda só identificadores e não restabelece o controle, o ponteiro ou leituras.
+async function documentoAtual(aba) {
+  if (aba.discarded || !urlWeb(aba.url)) return null;
+  const [quadro] = await chrome.scripting.executeScript({
+    target: { tabId: aba.id }, injectImmediately: true, func: () => true
+  }).catch(() => []);
+  return quadro?.frameId === 0 ? quadro.documentId : null;
+}
+
+function salvarAuxiliares() {
+  return auxiliares.size
+    ? chrome.storage.local.set({ [chaveAuxiliares]: Array.from(auxiliares) })
+    : chrome.storage.local.remove(chaveAuxiliares);
+}
+
+async function registrarDocumento(aba, documento) {
+  if (!documento || aba.incognito || abertas.get(aba.id) !== aba.groupId) return;
+  const anterior = auxiliares.get(aba.id);
+  if (anterior?.documento === documento && anterior.grupo === aba.groupId && anterior.janela === aba.windowId) return;
+  auxiliares.set(aba.id, { documento, grupo: aba.groupId, janela: aba.windowId });
+  await salvarAuxiliares();
+}
+
+async function restaurar() {
+  const [dados, locais] = await Promise.all([
+    chrome.storage.session.get(chaveEstado), chrome.storage.local.get(chaveAuxiliares)
+  ]);
   const anterior = dados[chaveEstado];
-  if (!anterior) return;
-  controlada = anterior.controlada;
-  posicaoPonteiro = anterior.posicaoPonteiro ?? null;
-  for (const [aba, grupo] of anterior.abertas) abertas.set(aba, grupo);
-  for (const [id, registro] of anterior.grupos) {
+  controlada = anterior?.controlada ?? null;
+  posicaoPonteiro = anterior?.posicaoPonteiro ?? null;
+  for (const [aba, grupo] of anterior?.abertas ?? []) abertas.set(aba, grupo);
+  for (const [id, registro] of anterior?.grupos ?? []) {
     // A versão 0.5.0 guardava apenas o ID de um grupo por janela.
     if (typeof registro === "number") grupos.set(registro, { janela: id });
     else grupos.set(id, registro);
   }
-});
+  const anteriores = locais[chaveAuxiliares] ?? [];
+  for (const [id, registro] of anteriores) {
+    if (anterior) {
+      if (abertas.get(id) !== registro.grupo) continue;
+    } else {
+      // Um novo navegador pode reutilizar os IDs de aba e grupo. O documento
+      // principal deve ser o mesmo que a extensão acompanhava antes da recarga.
+      const aba = await chrome.tabs.get(id).catch(() => null);
+      if (!aba || aba.incognito || aba.pendingUrl || aba.windowId !== registro.janela ||
+          aba.groupId !== registro.grupo || !registro.documento ||
+          await documentoAtual(aba) !== registro.documento) continue;
+      abertas.set(id, registro.grupo);
+    }
+    auxiliares.set(id, registro);
+  }
+  if (auxiliares.size !== anteriores.length) await salvarAuxiliares();
+  if (!anterior && abertas.size) await salvar();
+}
+
+const pronto = restaurar();
 
 function salvar() {
   return chrome.storage.session.set({
@@ -52,6 +99,9 @@ function sinalizar(id, conferirLimpeza = false) {
     ];
     if (ativo) operacoes.push(chrome.action.setBadgeBackgroundColor({ tabId: id, color: "#17765e" }));
     const [resultado] = await Promise.allSettled(operacoes);
+    if (ativo && resultado.status === "fulfilled" && abertas.has(id)) {
+      await registrarDocumento(aba, resultado.value?.documento);
+    }
     if (conferirLimpeza && !ativo && url &&
         (resultado.status !== "fulfilled" || resultado.value.indicada !== false)) {
       await limparIndicador(id);
@@ -191,15 +241,34 @@ export async function abaEmControle() {
   return { id, titulo: aba.title?.slice(0, 140) || origem || "Aba em navegação", origem };
 }
 
-export async function liberarAba(abaId, manterAberta = false) {
+export async function liberarAba(abaId, operacao, leitura) {
   await pronto;
   const id = abaId ?? controlada;
   if (id === null) throw new Error("Informe a aba que deseja liberar.");
+  if (leitura) {
+    const alvo = await chrome.tabs.get(id).catch(() => null);
+    if (!alvo || !leitura.observacao.documento || await documentoAtual(alvo) !== leitura.observacao.documento) {
+      throw new Error("O documento mudou. Leia a aba novamente antes de fechar.");
+    }
+  }
   const aba = await chrome.tabs.get(id).catch(() => null);
   const grupo = abertas.get(id);
-  const fechar = !manterAberta && Boolean(aba && grupo !== undefined && aba.groupId === grupo && urlWeb(aba.url ?? aba.pendingUrl));
-  if (fechar) await chrome.tabs.remove(id);
+  const auxiliar = grupo !== undefined && aba?.groupId === grupo;
+  const fechar = operacao === "fechar" || (operacao === "liberar" && auxiliar);
+  if (fechar) {
+    if (!aba || !urlWeb(aba.url) || aba.pendingUrl || (leitura && leitura.observacao.url !== aba.url)) {
+      throw new Error("A aba mudou ou não é uma página web disponível. Confira a aba antes de fechar.");
+    }
+    if (!auxiliar && !leitura) {
+      throw new Error("A aba não está sob gestão do Abaqui. Para fechá-la a pedido do usuário, use ler e depois fechar --aba ID --leitura UUID.");
+    }
+    await chrome.tabs.remove(id);
+    if ((await chrome.tabs.query({})).some(item => item.id === id)) {
+      throw new Error("O navegador ainda mantém a aba aberta. Confira antes de tentar novamente.");
+    }
+  }
   abertas.delete(id);
+  if (auxiliares.delete(id)) await salvarAuxiliares();
   const desmarcar = controlada === id;
   if (desmarcar) {
     controlada = null;
@@ -216,6 +285,7 @@ chrome.tabs.onUpdated.addListener(async (id, mudanca, aba) => {
   await pronto;
   if (carregada || mudanca.title !== undefined) await usarTituloDaPagina(aba);
   if (controlada === id && (mudanca.url || carregada)) await sinalizar(id);
+  else if (carregada && abertas.has(id) && !aba.incognito) await registrarDocumento(aba, await documentoAtual(aba));
 });
 
 chrome.tabGroups.onRemoved.addListener(async grupo => {
@@ -226,6 +296,7 @@ chrome.tabGroups.onRemoved.addListener(async grupo => {
 chrome.tabs.onRemoved.addListener(async id => {
   await pronto;
   const apagada = abertas.delete(id);
+  if (auxiliares.delete(id)) await salvarAuxiliares();
   const desmarcada = controlada === id;
   if (desmarcada) {
     controlada = null;
