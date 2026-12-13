@@ -2,14 +2,14 @@
 // Descrição: Envia ao controlador um comando por meio do canal local do Windows.
 import { randomUUID } from "node:crypto";
 import { createConnection } from "node:net";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { setTimeout as esperar } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { ENDERECO_CONTROLE, IDENTIDADE_CONTROLE } from "./controle.js";
-import { LIMITE_CAPTURA_BASE64 } from "../extensao/limites.js";
-import { NAVEGADORES, validarComando } from "../extensao/protocolo-controle.js";
+import { LIMITE_RESPOSTA } from "../extensao/limites.js";
+import { identificadorValido, NAVEGADORES, validarComando } from "../extensao/protocolo-controle.js";
 
 const pastaCapturas = fileURLToPath(new URL("../../.abaqui/capturas/", import.meta.url));
 
@@ -47,7 +47,7 @@ export async function rodarControle(dados, { endereco = ENDERECO_CONTROLE, ident
     });
     socket.on("data", parte => {
       resposta += parte;
-      if (resposta.length > LIMITE_CAPTURA_BASE64 + 65536) {
+      if (resposta.length > LIMITE_RESPOSTA) {
         socket.destroy(new Error("O controlador ultrapassou o tamanho máximo de resposta."));
         return;
       }
@@ -66,6 +66,22 @@ export async function rodarControle(dados, { endereco = ENDERECO_CONTROLE, ident
   });
 }
 
+async function salvarQuadro({ imagem, ...quadro }, arquivo, recuperando = false) {
+  if (!identificadorValido(quadro.captura)) throw new Error("A captura não tem um identificador válido.");
+  const destino = arquivo === undefined ? resolve(pastaCapturas, quadro.captura + ".jpg") : resolve(arquivo);
+  const bytes = Buffer.from(imagem, "base64");
+  await mkdir(dirname(destino), { recursive: true });
+  try {
+    await writeFile(destino, bytes, { flag: "wx" });
+  } catch (erro) {
+    if (!recuperando || arquivo !== undefined || erro.code !== "EEXIST") throw erro;
+    // Uma segunda consulta pode encontrar exatamente o JPEG recuperado pela primeira.
+    const anterior = await stat(destino);
+    if (!anterior.isFile() || anterior.size !== bytes.length || !bytes.equals(await readFile(destino))) throw erro;
+  }
+  return { ...quadro, arquivo: destino };
+}
+
 async function capturarQuadros(comando, sinal) {
   const { quadros = 1, intervalo = 1000, arquivo } = comando;
   if (quadros < 1 || quadros > 120) throw new Error("Informe de 1 a 120 quadros.");
@@ -77,11 +93,8 @@ async function capturarQuadros(comando, sinal) {
   let pedido = comando;
   for (let indice = 0; indice < quadros; indice++) {
     if (indice) await esperar(intervalo, undefined, { signal: sinal });
-    const { imagem, ...quadro } = await rodarControle(pedido, { sinal });
-    const destino = arquivo === undefined ? resolve(pastaCapturas, quadro.captura + ".jpg") : resolve(arquivo);
-    await mkdir(dirname(destino), { recursive: true });
-    await writeFile(destino, Buffer.from(imagem, "base64"), { flag: "wx" });
-    console.log(JSON.stringify({ ...quadro, arquivo: destino }));
+    const quadro = await salvarQuadro(await rodarControle(pedido, { sinal }), arquivo);
+    console.log(JSON.stringify(quadro));
     pedido = { ...pedido, aba: quadro.aba, captura: quadro.captura };
   }
 }
@@ -93,6 +106,7 @@ async function main() {
       ajuda: { type: "boolean", short: "h" },
       navegador: { type: "string" }, aba: { type: "string" }, busca: { type: "string" },
       url: { type: "string" }, tarefa: { type: "string" }, detalhes: { type: "boolean" }, conteudo: { type: "boolean" },
+      formulario: { type: "boolean" }, ler: { type: "boolean" }, capturar: { type: "boolean" },
       continuar: { type: "string" }, paineis: { type: "string" }, painel: { type: "string" }, id: { type: "string" },
       pixels: { type: "string" }, leitura: { type: "string" }, controle: { type: "string" },
       opcao: { type: "string" }, texto: { type: "string" },
@@ -108,7 +122,7 @@ async function main() {
       "  abas [--busca TERMO] [--detalhes]",
       "  focar (--aba ID | --url URL | --busca TERMO) [--tarefa NOME]",
       "  abrir --url URL [--aba ID] [--tarefa NOME]",
-      "  ler [--aba ID] [--conteudo]",
+      "  ler [--aba ID] [--conteudo] [--formulario] [--capturar]",
       "  ler --aba ID --continuar UUID",
       "  capturar [--aba ID] [--arquivo CAMINHO.jpg | --quadros N --intervalo MS]",
       "  clicar-ponto --aba ID --captura UUID --x X --y Y",
@@ -117,9 +131,11 @@ async function main() {
       "  rolar --aba ID --paineis UUID --painel N [--pixels NUMERO]",
       "  clicar --aba ID --leitura ID --controle N",
       "  preencher --aba ID --leitura ID --controle N --texto TEXTO",
+      "  digitar --aba ID --texto TEXTO   Digita no campo em foco.",
       "  selecionar --aba ID --leitura ID --controle N --opcao N",
       "  devolver [--aba ID]   Devolve o controle e mantém a aba aberta.",
       "  liberar [--aba ID]    Fecha uma aba auxiliar aberta pelo Abaqui ou devolve uma aba existente.",
+      "Acrescente --ler [--conteudo] [--formulario] ou --capturar às ações para conferir o resultado.",
       "Escolha o destino com --navegador <" + NAVEGADORES.join("|") + ">."
     ].join("\n"));
     return;
@@ -136,8 +152,21 @@ async function main() {
   const interromper = () => interrupcao.abort();
   process.once("SIGINT", interromper);
   try {
-    if (comando.operacao === "capturar") await capturarQuadros(comando, interrupcao.signal);
-    else console.log(JSON.stringify(await rodarControle(comando, { sinal: interrupcao.signal }), null, 2));
+    if (comando.operacao === "capturar") return await capturarQuadros(comando, interrupcao.signal);
+    if (comando.capturar && (comando.quadros !== undefined || comando.intervalo !== undefined || comando.arquivo?.trim() === "")) {
+      throw new Error("Use --capturar com um único quadro e, se desejar, --arquivo CAMINHO.jpg.");
+    }
+    const resposta = await rodarControle(comando, { sinal: interrupcao.signal });
+    const resultado = comando.operacao === "consultar" ? resposta.resultado : resposta;
+    if (resultado?.quadro?.imagem) {
+      try {
+        resultado.quadro = await salvarQuadro(resultado.quadro, comando.arquivo, comando.operacao === "consultar");
+      } catch (erro) {
+        delete resultado.quadro;
+        resultado.erroCaptura = "Falha ao salvar a imagem. " + erro.message;
+      }
+    }
+    console.log(JSON.stringify(resposta, null, 2));
   } finally {
     process.removeListener("SIGINT", interromper);
   }

@@ -8,9 +8,13 @@ export const VALIDADE_RESULTADO = 120000;
 export const LIMITE_RESULTADOS = 100;
 export const LIMITE_BYTES_RESULTADOS = 8 * 1024 * 1024;
 export const LIMITE_NOME_TAREFA = 60;
-export const OPERACOES = Object.freeze(["estado", "consultar", "abas", "focar", "abrir", "ler", "paineis", "rolar", "capturar", "clicar-ponto", "clicar", "preencher", "selecionar", "devolver", "liberar"]);
+export const OPERACOES = Object.freeze([
+  "estado", "consultar", "abas", "focar", "abrir", "ler", "paineis", "rolar", "capturar",
+  "clicar-ponto", "clicar", "preencher", "digitar", "selecionar", "devolver", "liberar"
+]);
 export const NAVEGADORES = Object.freeze(["edge", "chrome", "brave", "chromium"]);
 const interacoes = new Set(["clicar", "preencher", "selecionar"]);
+const acoesComRetorno = new Set(["abrir", "focar", "rolar", "clicar-ponto", "digitar", ...interacoes]);
 const identificador = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 export function identificadorValido(valor) {
@@ -33,6 +37,18 @@ function inteiro(valor, campo, minimo, maximo) {
 export function validarComando(dados) {
   if (!dados || !OPERACOES.includes(dados.operacao)) throw new Error("Operação desconhecida. Use --ajuda.");
   const comando = { operacao: dados.operacao };
+  if (dados.ler === true || dados.capturar === true) {
+    const capturaDaLeitura = comando.operacao === "ler" && dados.ler !== true;
+    if (!acoesComRetorno.has(comando.operacao) && !capturaDaLeitura) {
+      throw new Error("A operação não aceita a leitura ou captura adicional solicitada.");
+    }
+    if (dados.ler === true) comando.ler = true;
+    if (dados.capturar === true) comando.capturar = true;
+  }
+  if ((dados.formulario === true || dados.conteudo === true) && comando.operacao !== "ler" && !comando.ler) {
+    throw new Error("Use --formulario ou --conteudo com ler ou acrescente --ler à ação.");
+  }
+  if (dados.continuar !== undefined && comando.operacao !== "ler") throw new Error("Use --continuar com o comando ler.");
   if (dados.tarefa !== undefined) {
     if (!["abrir", "focar"].includes(comando.operacao)) throw new Error("Use --tarefa com abrir ou focar.");
     const tarefa = typeof dados.tarefa === "string" && dados.tarefa.replace(/\s+/gu, " ").trim();
@@ -67,9 +83,10 @@ export function validarComando(dados) {
   }
   if (comando.operacao === "abrir" && !comando.url) throw new Error("Informe o endereço a abrir.");
   if (comando.operacao === "abas") comando.detalhes = dados.detalhes === true;
-  if (comando.operacao === "ler") {
+  if (comando.operacao === "ler" || comando.ler) {
     comando.conteudo = dados.conteudo === true;
-    if (dados.continuar !== undefined) {
+    if (dados.formulario === true) comando.formulario = true;
+    if (comando.operacao === "ler" && dados.continuar !== undefined) {
       if (!comando.aba || typeof dados.continuar !== "string" || !identificador.test(dados.continuar)) {
         throw new Error("Informe a aba e o identificador de continuação devolvidos pelo comando ler.");
       }
@@ -105,12 +122,19 @@ export function validarComando(dados) {
     comando.leitura = dados.leitura;
     comando.controle = inteiro(dados.controle, "controle", 1, LIMITE_CONTROLES);
     if (comando.operacao === "selecionar") comando.opcao = inteiro(dados.opcao, "opção", 0, 19);
-    if (comando.operacao === "preencher") {
-      if (typeof dados.texto !== "string" || dados.texto.length > LIMITE_DIGITACAO) {
-        throw new Error("Informe um texto de até " + LIMITE_DIGITACAO + " caracteres.");
-      }
-      comando.texto = dados.texto;
+  }
+  if (comando.operacao === "digitar") {
+    if (!comando.aba) throw new Error("Informe a aba com o campo em foco.");
+    if (dados.controle !== undefined || dados.leitura !== undefined) {
+      throw new Error("Use preencher para atuar em um controle da leitura.");
     }
+  }
+  if (comando.operacao === "preencher" || comando.operacao === "digitar") {
+    if (typeof dados.texto !== "string" || dados.texto.length > LIMITE_DIGITACAO ||
+        (comando.operacao === "digitar" && !dados.texto.length)) {
+      throw new Error("Informe um texto de até " + LIMITE_DIGITACAO + " caracteres.");
+    }
+    comando.texto = dados.texto;
   }
   return comando;
 }

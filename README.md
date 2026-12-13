@@ -6,7 +6,7 @@
 
 **[☕ Support on Ko-fi](https://ko-fi.com/otimitare)**
 
-![Version](https://img.shields.io/badge/version-0.6.0-blue)
+![Version](https://img.shields.io/badge/version-0.7.0-blue)
 ![Node.js](https://img.shields.io/badge/node-%3E%3D22-green)
 ![Platform](https://img.shields.io/badge/platform-Windows-blue)
 
@@ -52,11 +52,37 @@ node src/agente/cli.js devolver --aba ID --navegador edge
 
 `ler` returns controls from the main document, including ARIA tabs, ARIA buttons and editable fields. Add `--conteudo` to get visible text. Use the reading ID with `clicar`, `preencher` or `selecionar`.
 
-Each response includes up to 36 controls and, when requested, up to 4,500 characters of text. `cortes.controles` and `cortes.texto` tell you which parts of the reading need to continue. The next response keeps the content setting and returns a fresh reading ID for its controls. Join the `texto` fragments directly.
+Each response includes up to 36 controls and, when requested, up to 4,500 characters of text. `cortes.controles` and `cortes.texto` tell you which parts of the reading need to continue. The next response keeps the `--conteudo` and `--formulario` settings and returns a fresh reading ID for its controls. Join the `texto` fragments directly.
 
 ```powershell
 node src/agente/cli.js ler --aba ID --continuar UUID --navegador edge
 ```
+
+## Fill and check forms
+
+Use `ler --formulario` when you need the current values, checked states, selected options and disabled or read-only fields. After a visual click, `clicar-ponto --ler --formulario` marks the focused control with `emFoco` if it appears in the reading.
+
+Values are limited to 500 characters each. Check `valorCortado` and `selecaoCortada` for truncated values and selections. Abaqui skips password inputs and fields marked for passwords, one-time codes or payment cards through `autocomplete`. Other fields can still contain private information.
+
+```powershell
+node src/agente/cli.js ler --aba ID --formulario --navegador edge
+node src/agente/cli.js preencher --aba ID --leitura UUID --controle 3 --texto "1.234,56" --ler --formulario --navegador edge
+node src/agente/cli.js digitar --aba ID --texto "10" --ler --formulario --navegador edge
+```
+
+`preencher` replaces a field's contents and leaves native inputs and text areas so the site can apply formatting and recalculate totals. After a visual click, `digitar` inserts plain text at the cursor or replaces the selection and keeps the field focused. It works in the main document, including open shadow roots.
+
+Both commands replace the entire value of a native number input, accept `1234.56`, `1234,56` or `1.234,56`, and check the browser's minimum, maximum and step before changing it. For masked text or telephone fields, use the format shown on the site and check the calculated values with `--ler --formulario`.
+
+## Get the result in one call
+
+Add `--ler`, `--capturar` or both to `abrir`, `focar`, `rolar`, `clicar`, `clicar-ponto`, `preencher`, `digitar` or `selecionar`. You can also use `ler --capturar` to pair a reading with a JPEG.
+
+```powershell
+node src/agente/cli.js abrir --url http://127.0.0.1:17661/demo --ler --conteudo --capturar --navegador edge
+```
+
+The response includes a fresh reading ID for `--ler` and capture details under `quadro` for `--capturar`. If the page redirects to another origin or the requested observation fails, check `erroLeitura` or `erroCaptura`. The response keeps the action confirmation so you can check the tab before retrying.
 
 ## Name tab groups by task
 
@@ -98,7 +124,7 @@ node src/agente/cli.js capturar --aba ID --quadros 5 --intervalo 1000 --navegado
 node src/agente/cli.js clicar-ponto --aba ID --captura UUID --x 640 --y 380 --navegador edge
 ```
 
-For a point click, use the latest capture ID and coordinates in JPEG pixels, measured from the top-left corner. Capture again after a click or a viewport change. The browser may show a debugger notice during visual control.
+For a point click, use the latest capture ID and coordinates in JPEG pixels, measured from the top-left corner. A capture lasts up to 60 seconds (`validaAte`). Abaqui tolerates scroll drift below one CSS pixel. Capture again after a click, navigation, scrolling or a viewport change. The browser may show a debugger notice during visual control.
 
 ## Return control of the tab
 

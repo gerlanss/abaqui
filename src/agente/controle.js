@@ -6,7 +6,7 @@ import { createServer } from "node:net";
 import { userInfo } from "node:os";
 import { fileURLToPath } from "node:url";
 import { WebSocket, WebSocketServer } from "ws";
-import { HOST_LOCAL, LIMITE_CAPTURA_BASE64 } from "../extensao/limites.js";
+import { HOST_LOCAL, LIMITE_RESPOSTA } from "../extensao/limites.js";
 import {
   ARQUIVO_IDENTIDADE, CAMINHO_CONTROLE, LIMITE_BYTES_RESULTADOS, LIMITE_RESULTADOS,
   NAVEGADORES, VALIDADE_RESULTADO, identificadorValido, validarComando
@@ -29,7 +29,7 @@ export function criarControle({
   tempoResposta = 18000
 } = {}) {
   const chave = randomBytes(32).toString("base64url");
-  const automacao = new WebSocketServer({ noServer: true, maxPayload: LIMITE_CAPTURA_BASE64 + limiteMensagem });
+  const automacao = new WebSocketServer({ noServer: true, maxPayload: LIMITE_RESPOSTA });
   const navegadoresAtivos = new Map();
   const operacoes = new Map();
   const clientesIpc = new Set();

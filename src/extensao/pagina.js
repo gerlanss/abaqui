@@ -5,7 +5,7 @@ export async function interagirPagina(comando) {
   if (location.origin !== comando.origem) throw new Error("O endereço da aba mudou.");
   const chave = "__abaquiObservacao";
   const controlesNativos = "button, input, textarea, select, a[href]";
-  const papeisClicaveis = ["button", "tab", "checkbox", "radio", "switch", "option", "menuitem", "menuitemcheckbox", "menuitemradio"]
+  const papeisClicaveis = ["button", "tab", "checkbox", "radio", "switch", "spinbutton", "option", "menuitem", "menuitemcheckbox", "menuitemradio"]
     .map(papel => `[role~="${papel}"]`).join(", ");
   const seletorControles = controlesNativos + ", [contenteditable], " + papeisClicaveis;
   const compactar = (texto, limite) => (texto ?? "").replace(/\s+/g, " ").trim().slice(0, limite);
@@ -19,61 +19,192 @@ export async function interagirPagina(comando) {
     return url.origin === location.origin && !url.username && !url.password ? url.href : null;
   }
 
-  function descrever(elemento) {
-    if (!visivel(elemento) || elemento.matches(":disabled") || elemento.closest("[aria-disabled='true']")) return null;
+  function tipoEditavel(elemento) {
+    if (elemento instanceof HTMLTextAreaElement) return "textarea";
+    if (elemento instanceof HTMLInputElement) {
+      return ["text", "search", "email", "number", "tel", "url"].includes(elemento.type) ? elemento.type : null;
+    }
+    if (elemento.isContentEditable && !elemento.parentElement?.isContentEditable) return "contenteditable";
+    return null;
+  }
+
+  function sensivel(elemento) {
+    return elemento.matches("input[type=password], input[type=file], input[type=hidden]") ||
+      /(?:password|one-time-code|cc-)/i.test(elemento.getAttribute("autocomplete") ?? "");
+  }
+
+  function estadoCampo(elemento) {
+    return {
+      desativado: elemento.matches(":disabled") || Boolean(elemento.closest("[aria-disabled='true']")),
+      somenteLeitura: elemento.readOnly === true || Boolean(elemento.closest("[aria-readonly='true']"))
+    };
+  }
+
+  function valorCampo(valor) {
+    if (valor.length <= comando.limites.digitacao) return { valor };
+    let fim = comando.limites.digitacao;
+    if (valor.codePointAt(fim - 1) > 0xFFFF) fim--;
+    return { valor: valor.slice(0, fim), valorCortado: true };
+  }
+
+  function textoRotulo(rotulo) {
+    if (!rotulo || rotulo.isContentEditable || rotulo.matches("input, textarea, select")) return "";
+    if (!rotulo.querySelector("input, textarea, select, [contenteditable]")) return rotulo.innerText ?? rotulo.textContent;
+    // Leia o rótulo na página para respeitar a visibilidade e excluir valores de campos aninhados.
+    const nos = document.createNodeIterator(rotulo, NodeFilter.SHOW_TEXT);
+    let texto = "";
+    for (let no = nos.nextNode(); no && texto.length < 100; no = nos.nextNode()) {
+      if (textoLegivel(no)) texto += " " + compactarRotulo(no.nodeValue);
+    }
+    return texto;
+  }
+
+  function descrever(elemento, formulario) {
+    if (!visivel(elemento) || sensivel(elemento)) return null;
+    const estado = estadoCampo(elemento);
+    if (!formulario && (estado.desativado || estado.somenteLeitura)) return null;
     const papelClicavel = elemento.matches(papeisClicaveis);
-    const editor = elemento.hasAttribute("contenteditable") && elemento.isContentEditable &&
-      !elemento.parentElement?.isContentEditable;
+    const campo = tipoEditavel(elemento);
     const campoNativo = elemento.matches("input, textarea");
+    const opcoesNativas = elemento instanceof HTMLSelectElement;
     const referencias = (elemento.getAttribute("aria-labelledby") ?? "").trim();
     const rotuloReferenciado = referencias && referencias.split(/\s+/)
-      .map(id => document.getElementById(id))
-      .filter(label => label && !label.isContentEditable)
-      .map(label => label.textContent).join(" ");
+      .map(id => textoRotulo(document.getElementById(id))).join(" ");
     const rotulo = compactarRotulo(rotuloReferenciado) ||
       compactarRotulo(elemento.getAttribute("aria-label")) ||
-      compactarRotulo(Array.from(elemento.labels ?? [], label => label.innerText).join(" ")) ||
+      compactarRotulo(Array.from(elemento.labels ?? [], textoRotulo).join(" ")) ||
       compactarRotulo(elemento.getAttribute("aria-placeholder")) ||
       (campoNativo && compactarRotulo(elemento.placeholder)) ||
-      (!campoNativo && !elemento.isContentEditable && compactarRotulo(elemento.innerText)) ||
-      compactarRotulo(elemento.title) || (editor && "Campo de texto editável");
+      (!campoNativo && !opcoesNativas && compactarRotulo(textoRotulo(elemento))) ||
+      compactarRotulo(elemento.title) ||
+      ((campo || campoNativo || opcoesNativas) && (compactarRotulo(elemento.name) || compactarRotulo(elemento.id))) ||
+      (campo === "number" && "Campo numérico") || (campo && "Campo de texto editável") ||
+      (opcoesNativas && "Lista de opções") ||
+      (elemento.type === "checkbox" && "Caixa de seleção") || (elemento.type === "radio" && "Opção");
     if (!rotulo) return null;
+    const base = formulario ? { rotulo, ...estado } : { rotulo };
 
     if (elemento instanceof HTMLAnchorElement && elemento.hasAttribute("href")) {
       const alvo = elemento.target || (papelClicavel && document.querySelector("base[target]")?.target);
       if (elemento.hasAttribute("download") || (alvo && alvo !== "_self")) return null;
       const destino = enderecoLocal(elemento.href);
-      return destino ? { tipo: papelClicavel ? "clicar" : "abrir", rotulo, destino } : null;
+      return destino ? { tipo: papelClicavel ? "clicar" : "abrir", ...base, destino } : null;
     }
-    if (elemento instanceof HTMLSelectElement) {
-      if (elemento.multiple) return null;
+    if (opcoesNativas) {
+      if (elemento.multiple && !formulario) return null;
       const opcoes = Array.from(elemento.options).slice(0, 20)
         .map((opcao, id) => ({ id, rotulo: compactar(opcao.label, 80), desativada: opcao.matches(":disabled") }))
         .filter(opcao => !opcao.desativada && opcao.rotulo)
         .map(({ id, rotulo }) => ({ id, rotulo }));
-      return opcoes.length ? { tipo: "selecionar", rotulo, opcoes, atual: elemento.selectedIndex } : null;
+      if (!opcoes.length && !formulario) return null;
+      const tipo = elemento.multiple || !opcoes.length ? "ler" : "selecionar";
+      const descricao = { tipo, ...base, opcoes, atual: elemento.selectedIndex };
+      if (formulario) {
+        descricao.campo = "select";
+        descricao.selecionadas = Array.from(elemento.selectedOptions).slice(0, 20).map(opcao => ({
+          id: opcao.index, rotulo: compactar(opcao.label, 80), ...valorCampo(opcao.value)
+        }));
+        if (elemento.selectedOptions.length > 20) descricao.selecaoCortada = true;
+        if (!elemento.multiple) Object.assign(descricao, valorCampo(elemento.value));
+      }
+      return descricao;
     }
-    if (elemento instanceof HTMLInputElement || elemento instanceof HTMLTextAreaElement) {
-      const preenchivel = elemento instanceof HTMLTextAreaElement || ["text", "search", "email"].includes(elemento.type);
-      const sensivel = /(?:password|one-time-code|cc-)/i.test(elemento.autocomplete);
-      return preenchivel && !sensivel && !elemento.readOnly ? { tipo: "preencher", rotulo } : null;
+    if (campo) {
+      const descricao = { tipo: "preencher", ...base, campo };
+      if (elemento.inputMode) descricao.modoEntrada = elemento.inputMode;
+      if (campo === "number") {
+        for (const atributo of ["min", "max", "step"]) {
+          const valor = elemento[atributo];
+          if ((atributo === "step" && valor.toLowerCase() === "any") ||
+              (valor.length <= 64 && /^-?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(valor) && Number.isFinite(Number(valor)))) {
+            descricao[atributo] = valor;
+          }
+        }
+      }
+      if (formulario) Object.assign(descricao, valorCampo(campoNativo ? elemento.value : elemento.innerText));
+      return descricao;
     }
-    if (editor) {
-      const sensivel = /(?:password|one-time-code|cc-)/i.test(elemento.getAttribute("autocomplete") ?? "");
-      return !sensivel && !elemento.closest("[aria-readonly='true']") ? { tipo: "preencher", rotulo } : null;
+    if (elemento instanceof HTMLInputElement) {
+      if (formulario && ["date", "time", "datetime-local", "month", "week", "range", "color"].includes(elemento.type)) {
+        return { tipo: "ler", ...base, campo: elemento.type, ...valorCampo(elemento.value) };
+      }
+      if (!["checkbox", "radio"].includes(elemento.type)) return null;
+      const descricao = { tipo: "clicar", ...base, campo: elemento.type };
+      if (formulario) {
+        descricao.marcado = elemento.indeterminate ? "mixed" : elemento.checked;
+        Object.assign(descricao, valorCampo(elemento.value));
+      }
+      return descricao;
     }
     if (elemento instanceof HTMLButtonElement && elemento.form && elemento.type === "submit") {
       const alvo = elemento.getAttribute("formtarget") ?? elemento.form.target;
       const destino = enderecoLocal(elemento.getAttribute("formaction") ?? elemento.form.action);
       if (!destino || (alvo && alvo !== "_self")) return null;
-      return { tipo: "clicar", rotulo, destino };
+      return { tipo: "clicar", ...base, destino };
     }
     if (elemento instanceof HTMLButtonElement || (papelClicavel && !elemento.closest(controlesNativos + ", label"))) {
-      return { tipo: "clicar", rotulo };
+      const descricao = { tipo: "clicar", ...base };
+      if (formulario && elemento.hasAttribute("aria-checked")) {
+        const marcado = elemento.getAttribute("aria-checked");
+        descricao.marcado = marcado === "mixed" ? "mixed" : marcado === "true";
+      }
+      if (formulario && elemento.matches("[role~=spinbutton]")) {
+        descricao.campo = "spinbutton";
+        Object.assign(descricao, valorCampo(elemento.getAttribute("aria-valuenow") ?? ""));
+      }
+      return descricao;
     }
     return null;
   }
 
+  function numerico(elemento, texto) {
+    // O valor de um input numérico usa ponto decimal, mesmo com a interface em português.
+    const valor = texto.trim().replace(/^(-?\d{1,3}(?:\.\d{3})+)(?=,\d+$)/, parte => parte.replaceAll(".", ""))
+      .replace(",", ".");
+    const teste = elemento.cloneNode(false);
+    teste.value = valor;
+    if (texto !== "" && (!teste.value || !Number.isFinite(teste.valueAsNumber))) {
+      return { erro: "Informe um número válido para o campo." };
+    }
+    if (teste.validity.rangeUnderflow || teste.validity.rangeOverflow || teste.validity.stepMismatch) {
+      return { erro: "O número não respeita o mínimo, o máximo ou o passo do campo." };
+    }
+    return { valor: teste.value };
+  }
+
+  function preencherNativo(elemento, texto) {
+    const classe = elemento instanceof HTMLTextAreaElement ? HTMLTextAreaElement : HTMLInputElement;
+    Object.getOwnPropertyDescriptor(classe.prototype, "value").set.call(elemento, texto);
+    elemento.dispatchEvent(new InputEvent("input", { bubbles: true, composed: true, inputType: "insertText", data: texto }));
+    elemento.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+
+  function digitarNoFoco(texto) {
+    let elemento = document.activeElement;
+    while (elemento?.shadowRoot?.activeElement) elemento = elemento.shadowRoot.activeElement;
+    if (!visivel(elemento) || sensivel(elemento)) return { erro: "Foque um campo de texto ou numérico disponível." };
+    const campo = tipoEditavel(elemento);
+    const estado = estadoCampo(elemento);
+    if (!campo || estado.desativado || estado.somenteLeitura) {
+      return { erro: "O elemento em foco não está disponível para digitação." };
+    }
+    if (campo === "number") {
+      // O navegador não expõe a posição do cursor em campos numéricos.
+      const numero = numerico(elemento, texto);
+      if (numero.erro) return numero;
+      preencherNativo(elemento, numero.valor);
+    } else {
+      if (campo === "contenteditable") {
+        const selecao = elemento.getRootNode().getSelection();
+        if (!selecao || !elemento.contains(selecao.anchorNode) || !elemento.contains(selecao.focusNode)) {
+          return { erro: "Posicione o cursor dentro do editor antes de digitar." };
+        }
+      }
+      if (!document.execCommand("insertText", false, texto)) return { erro: "O navegador recusou a digitação neste campo." };
+    }
+    delete globalThis[chave];
+    return { executada: true };
+  }
 
   const chaveInterface = "__abaquiInterfaceControle";
   const idInterface = "abaqui-controle-visual";
@@ -220,6 +351,13 @@ export async function interagirPagina(comando) {
     return posicao;
   }
 
+  if (comando.tipo === "digitar") {
+    if (typeof comando.texto !== "string" || !comando.texto || comando.texto.length > comando.limites.digitacao) {
+      return { erro: "Informe um texto dentro do limite de digitação." };
+    }
+    return digitarNoFoco(comando.texto);
+  }
+
   if (comando.tipo === "indicador") {
     if (comando.ativo) {
       const visual = interfaceDaPagina();
@@ -343,7 +481,7 @@ export async function interagirPagina(comando) {
     const itens = new Map();
     while (cursor.elementos && cursor.indice < cursor.elementos.length) {
       const elemento = cursor.elementos[cursor.indice];
-      const descricao = elemento.getRootNode() === document && descrever(elemento);
+      const descricao = elemento.getRootNode() === document && descrever(elemento, comando.formulario);
       if (descricao && itens.size >= comando.limites.controles) break;
       cursor.indice++;
       if (descricao) itens.set(itens.size + 1, { elemento, descricao });
@@ -353,12 +491,17 @@ export async function interagirPagina(comando) {
     if (texto) cortes.texto = texto.cortado;
 
     const numero = (anterior?.numero ?? 0) + 1;
-    globalThis[chave] = { numero, itens, url: location.href, cursor: cortes.controles || cortes.texto ? cursor : null };
+    globalThis[chave] = {
+      numero, itens, url: location.href, formulario: comando.formulario,
+      cursor: cortes.controles || cortes.texto ? cursor : null
+    };
     return {
       numero,
       cortes,
       ...(texto && { texto: texto.conteudo }),
-      controles: Array.from(itens, ([id, { descricao }]) => ({ id, ...descricao }))
+      controles: Array.from(itens, ([id, { descricao, elemento }]) => ({
+        id, ...descricao, ...(comando.formulario && elemento === document.activeElement && { emFoco: true })
+      }))
     };
   }
 
@@ -368,7 +511,8 @@ export async function interagirPagina(comando) {
     throw new Error("A página mudou. Revise o alvo antes de tentar novamente.");
   }
   const { elemento, descricao } = alvo;
-  if (comando.tipo !== descricao.tipo || JSON.stringify(descrever(elemento)) !== JSON.stringify(descricao)) {
+  const mudou = () => JSON.stringify(descrever(elemento, anterior.formulario)) !== JSON.stringify(descricao);
+  if (descricao.desativado || descricao.somenteLeitura || comando.tipo !== descricao.tipo || mudou()) {
     throw new Error("O controle ou o destino mudou desde a leitura.");
   }
 
@@ -379,10 +523,15 @@ export async function interagirPagina(comando) {
       (typeof comando.texto !== "string" || comando.texto.length > comando.limites.digitacao)) {
     throw new Error("O texto ultrapassa o limite de preenchimento.");
   }
+  let texto = comando.texto;
+  if (comando.tipo === "preencher" && descricao.campo === "number") {
+    const numero = numerico(elemento, texto);
+    if (numero.erro) return numero;
+    texto = numero.valor;
+  }
 
   const posicaoPonteiro = await moverPonteiro(centroVisivel(elemento));
-  if (globalThis[chave] !== anterior || elemento.getRootNode() !== document || anterior.url !== location.href ||
-      JSON.stringify(descrever(elemento)) !== JSON.stringify(descricao)) {
+  if (globalThis[chave] !== anterior || elemento.getRootNode() !== document || anterior.url !== location.href || mudou()) {
     throw new Error("O alvo mudou antes da ação. Observe a aba novamente.");
   }
 
@@ -396,17 +545,16 @@ export async function interagirPagina(comando) {
     elemento.dispatchEvent(new Event("input", { bubbles: true }));
     elemento.dispatchEvent(new Event("change", { bubbles: true }));
   } else if (comando.tipo === "preencher") {
+    elemento.focus({ preventScroll: true });
+    if (document.activeElement !== elemento || globalThis[chave] !== anterior || anterior.url !== location.href || mudou()) {
+      return { erro: "O campo editável mudou ao receber foco. Observe a aba novamente." };
+    }
     if (elemento instanceof HTMLInputElement || elemento instanceof HTMLTextAreaElement) {
-      const classe = elemento instanceof HTMLTextAreaElement ? HTMLTextAreaElement : HTMLInputElement;
-      Object.getOwnPropertyDescriptor(classe.prototype, "value").set.call(elemento, comando.texto);
-      elemento.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText" }));
-      elemento.dispatchEvent(new Event("change", { bubbles: true }));
+      preencherNativo(elemento, texto);
+      // Campos com máscara podem recalcular outros valores só ao encerrar a edição.
+      // A operação digitar mantém o cursor para que seja possível continuar digitando.
+      if (document.activeElement === elemento) elemento.blur();
     } else {
-      elemento.focus({ preventScroll: true });
-      if (document.activeElement !== elemento || anterior.url !== location.href ||
-          JSON.stringify(descrever(elemento)) !== JSON.stringify(descricao)) {
-        throw new Error("O campo editável mudou ao receber foco. Observe a aba novamente.");
-      }
       const intervalo = document.createRange();
       intervalo.selectNodeContents(elemento);
       const selecao = document.getSelection();

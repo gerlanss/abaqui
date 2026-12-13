@@ -1,20 +1,25 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { cp, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { setTimeout as esperar } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { ENDERECO_CONTROLE, criarControle } from "../src/agente/controle.js";
+import { promisify } from "node:util";
+import { criarControle } from "../src/agente/controle.js";
 import { rodarControle } from "../src/agente/cli.js";
 import { criarServidor, escutarLocal, origemExtensao } from "../src/agente/ponte.js";
 import { ARQUIVO_IDENTIDADE } from "../src/extensao/protocolo-controle.js";
+import { testarFormularios } from "./formularios.js";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const pastaTeste = join(root, ".abaqui");
 await mkdir(pastaTeste, { recursive: true });
 const pasta = await mkdtemp(join(pastaTeste, "e2e-controle-"));
-const extensao = join(pasta, "extensao");
+const extensao = join(pasta, "src", "extensao");
+const agente = join(pasta, "src", "agente");
+await cp(join(root, "src", "agente"), agente, { recursive: true });
 await cp(join(root, "src", "extensao"), extensao, {
   recursive: true,
   filter: origem => !origem.endsWith(ARQUIVO_IDENTIDADE)
@@ -23,12 +28,17 @@ await cp(join(root, "src", "extensao"), extensao, {
 const manifestoPath = join(extensao, "manifest.json");
 const manifesto = JSON.parse(await readFile(manifestoPath, "utf8"));
 const origem = origemExtensao(manifesto);
-const endereco = ENDERECO_CONTROLE + "-e2e-" + pasta.split("-").at(-1);
+// A cópia da CLI usa um canal próprio, derivado do caminho isolado deste teste.
+const { ENDERECO_CONTROLE: endereco } = await import(pathToFileURL(join(agente, "controle.js")));
 const identidade = pathToFileURL(join(extensao, ARQUIVO_IDENTIDADE));
 const controle = criarControle({ endereco, identidade });
 const servidor = criarServidor({ origem, controlador: controle });
 const cliente = { endereco, identidade };
 const executar = (operacao, opcoes = {}) => rodarControle({ operacao, navegador: "edge", ...opcoes }, cliente);
+async function executarCLI(...argumentos) {
+  const { stdout } = await promisify(execFile)(process.execPath, [join(agente, "cli.js"), ...argumentos]);
+  return JSON.parse(stdout);
+}
 
 function posicaoNaJanela({ x, y }, { width, height }) {
   return x >= 0 && y >= 0 && x < width && y < height;
@@ -212,7 +222,9 @@ try {
     };
   });
   let pendencia;
-  await assert.rejects(executar("rolar", { ...alvoRolagem, paineis: novaLista.lista, pixels: 70 }), erro => {
+  await assert.rejects(executar("rolar", {
+    ...alvoRolagem, paineis: novaLista.lista, pixels: 70, ler: true, capturar: true
+  }), erro => {
     pendencia = erro.pendencia;
     assert.equal(pendencia?.operacao, "rolar");
     assert.equal(pendencia.navegador, "edge");
@@ -228,6 +240,19 @@ try {
   } while (confirmacao.estado === "indeterminada" && Date.now() < prazoReconexao);
   assert.equal(confirmacao.estado, "concluida");
   assert.equal(confirmacao.resultado.deslocamento, 70);
+  const consulta = await executarCLI("consultar", "--id", pendencia.id);
+  assert.equal(consulta.resultado.leitura, confirmacao.resultado.leitura);
+  const recuperado = consulta.resultado.quadro;
+  assert(!("imagem" in recuperado));
+  assert.equal((await readFile(recuperado.arquivo)).toString("base64"), confirmacao.resultado.quadro.imagem);
+  assert.deepEqual(await executarCLI("consultar", "--id", pendencia.id), consulta);
+  const parcial = await executarCLI("rolar", "--aba", String(foco.aba), "--navegador", "edge",
+    "--paineis", novaLista.lista, "--painel", String(interno.id), "--pixels", "0",
+    "--ler", "--formulario", "--capturar", "--arquivo", recuperado.arquivo);
+  assert.equal(parcial.executada, true);
+  assert(parcial.leitura);
+  assert.match(parcial.erroCaptura, /Falha ao salvar/);
+  assert.equal((await readFile(recuperado.arquivo)).toString("base64"), confirmacao.resultado.quadro.imagem);
   assert.equal(await principal.locator("#painel-interno-teste").evaluate(painel => painel.scrollTop), 170);
   const alvoAtual = { ...alvoRolagem, paineis: novaLista.lista, pixels: 1000 };
   assert.equal((await executar("rolar", alvoAtual)).topo, 320);
@@ -396,9 +421,9 @@ try {
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   });
 
-  async function pontoDaImagem(quadro) {
-    return principal.locator("#grafico-teste").evaluate((iframe, tamanho) => {
-      const caixa = iframe.getBoundingClientRect();
+  async function pontoDaImagem(quadro, alvo = principal.locator("#grafico-teste")) {
+    return alvo.evaluate((elemento, tamanho) => {
+      const caixa = elemento.getBoundingClientRect();
       return {
         x: Math.floor((caixa.left + caixa.width / 2) * tamanho.largura / innerWidth),
         y: Math.floor((caixa.top + caixa.height / 2) * tamanho.altura / innerHeight)
@@ -419,6 +444,7 @@ try {
 
   const primeiro = await executar("capturar", { aba: foco.aba });
   assert.equal(primeiro.url, destino + "/demo");
+  assert.equal(Date.parse(primeiro.validaAte) - Date.parse(primeiro.capturadaEm), 60000);
   assert.match(primeiro.imagem, /^\/9j\//);
   const [vermelho, , azul] = await corNaImagem(primeiro);
   assert(vermelho > 200 && azul < 80, "A captura deve incluir os pixels do canvas.");
@@ -445,6 +471,30 @@ try {
   const cliqueAntigo = { aba: foco.aba, captura: seguinte.captura, ...await pontoDaImagem(seguinte) };
   await principal.setViewportSize({ width: 430, height: 810 });
   await assert.rejects(executar("clicar-ponto", cliqueAntigo), /área visível mudou/);
+
+  await principal.evaluate(() => { document.body.style.minHeight = "220vh"; });
+  const antesDaRolagem = await executar("capturar", { aba: foco.aba });
+  const posicaoAnterior = await principal.evaluate(() => window.scrollY);
+  await principal.evaluate(() => window.scrollBy({ top: 40, behavior: "instant" }));
+  assert.equal(await principal.evaluate(() => window.scrollY), posicaoAnterior + 40);
+  await assert.rejects(executar("clicar-ponto", {
+    aba: foco.aba, captura: antesDaRolagem.captura, ...await pontoDaImagem(antesDaRolagem)
+  }), /área visível mudou/);
+
+  // A primeira leitura simula a posição antes de a rolagem estabilizar durante a captura.
+  // A última oscilação de meio pixel ocorre somente entre o novo quadro e o clique.
+  await worker.evaluate(() => {
+    const injetar = chrome.scripting.executeScript;
+    const desvios = [-40, 0, 0, 0.5, 0.5];
+    chrome.scripting.executeScript = async function (injecao) {
+      const resultados = await injetar.call(this, injecao);
+      if (injecao.args?.[0]?.tipo === "vista") {
+        resultados[0].result.y += desvios.shift();
+        if (!desvios.length) chrome.scripting.executeScript = injetar;
+      }
+      return resultados;
+    };
+  });
   const atual = await executar("capturar", { aba: foco.aba });
   const clique = { aba: foco.aba, captura: atual.captura, ...await pontoDaImagem(atual) };
   assert.deepEqual(await executar("clicar-ponto", clique), { aba: foco.aba, executada: true });
@@ -598,6 +648,53 @@ try {
   await executar("devolver", { aba: abaPaginada });
   await paginada.close();
   console.log(versao.product + " · leitura paginada, acionamento em página posterior e rejeição de referências antigas verificados.");
+
+  await Promise.all(Array.from(contextos, async ([nome, contexto]) => {
+    const chamar = (operacao, opcoes) => executar(operacao, { ...opcoes, navegador: nome });
+    const [pagina, inicio] = await Promise.all([
+      contexto.waitForEvent("page"),
+      chamar("abrir", { url: destino + "/demo", ler: true, conteudo: true, formulario: true, capturar: true })
+    ]);
+    const { aba } = inicio;
+    assert.match(inicio.texto, /Relatório de pedidos/);
+    assert.equal(inicio.controles.find(item => item.campo === "select").valor, "Outubro");
+    assert.match(inicio.quadro.imagem, /^\/9j\//);
+    await testarFormularios(pagina, chamar, aba);
+
+    const leitura = await chamar("ler", { aba, capturar: true });
+    const preco = pagina.locator("#preco");
+    const clicado = await chamar("clicar-ponto", {
+      aba, captura: leitura.quadro.captura, ...await pontoDaImagem(leitura.quadro, preco), ler: true, formulario: true
+    });
+    assert.equal(await preco.evaluate(campo => document.activeElement === campo), true);
+    assert.equal(clicado.controles.find(item => item.emFoco)?.rotulo, "Preço");
+    const resposta = await chamar("digitar", { aba, texto: "125,50", ler: true, formulario: true });
+    assert.equal(resposta.executada, true);
+    assert.equal(await preco.inputValue(), "125.50");
+    const controle = resposta.controles.find(item => item.rotulo === "Preço");
+    assert.equal(controle.valor, "125.50");
+    const revisao = await chamar("preencher", {
+      aba, leitura: resposta.leitura, controle: controle.id, texto: "100", ler: true, formulario: true
+    });
+    assert.equal(revisao.controles.find(item => item.rotulo === "Preço").valor, "100");
+
+    await pagina.evaluate(() => {
+      history.replaceState(null, "", "/formulario");
+      const link = document.createElement("a");
+      link.href = "/demo#relatorio";
+      link.textContent = "Ver relatório";
+      document.body.replaceChildren(link);
+    });
+    const link = await chamar("ler", { aba });
+    const destinoLink = await chamar("clicar", {
+      aba, leitura: link.leitura, controle: link.controles[0].id, ler: true, conteudo: true
+    });
+    assert.equal(destinoLink.executada, true);
+    assert.match(destinoLink.texto, /Relatório de pedidos/);
+    assert.equal(pagina.url(), destino + "/demo#relatorio");
+    assert.deepEqual(await chamar("liberar", { aba }), { aba, fechada: true });
+    console.log(nome + " · formulários, clique visual, digitação em foco e ações com leitura e captura verificados.");
+  }));
 
   if (comTodos) {
     await assert.rejects(rodarControle({ operacao: "abas" }, cliente), /--navegador/);

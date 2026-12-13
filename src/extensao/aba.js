@@ -20,19 +20,25 @@ async function injetar(vinculo, comando, documento) {
     args: [{ ...comando, origem: vinculo.origem, limites }]
   });
   if (!resultado?.result) throw new Error("A aba mudou ou o navegador bloqueou o acesso a essa página.");
+  if (resultado.result.erro) throw new Error(resultado.result.erro);
   return { ...resultado.result, documento: resultado.documentId };
 }
 
-export async function lerAba(vinculo, conteudo, anterior) {
-  if (!anterior) return injetar(vinculo, { tipo: "ler", conteudo });
+export async function lerAba(vinculo, conteudo, anterior, formulario = false) {
+  const comando = { tipo: "ler", conteudo, formulario };
+  if (!anterior) return injetar(vinculo, comando);
   if (!anterior.documento || !Number.isInteger(anterior.numero)) {
     throw new Error("A leitura não pertence mais ao documento atual.");
   }
   try {
-    return await injetar(vinculo, { tipo: "ler", conteudo, continuar: anterior.numero }, anterior.documento);
+    return await injetar(vinculo, { ...comando, continuar: anterior.numero }, anterior.documento);
   } catch (erro) {
     throw new Error("Não foi possível continuar neste documento. Comece uma leitura nova. " + erro.message, { cause: erro });
   }
+}
+
+export async function digitarNaAba(vinculo, texto) {
+  return injetar(vinculo, { tipo: "digitar", texto });
 }
 
 export async function marcarNaPagina(vinculo, ativo, posicao) {

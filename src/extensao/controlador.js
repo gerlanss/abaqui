@@ -1,6 +1,6 @@
 // SEMA-GOVERNED: contratos/abaqui.sema
 // Descrição: Executa no navegador o comando recebido do agente local.
-import { executarAcao, lerAba, listarPaineisDaAba, rolarAba } from "./aba.js";
+import { digitarNaAba, executarAcao, lerAba, listarPaineisDaAba, rolarAba } from "./aba.js";
 import {
   abaEmControle, aplicarTarefaAoGrupo, guardarPonteiro, liberarAba, marcarControle, organizarAba, situacaoAba
 } from "./abasControle.js";
@@ -62,8 +62,10 @@ async function focar(aba, tarefa) {
 }
 
 async function abrir(comando) {
+  let urlAnterior;
   if (comando.aba) {
     const existente = await resolverAba({ aba: comando.aba });
+    if (existente.url !== comando.url) urlAnterior = existente.url;
     if (comando.tarefa !== undefined) await aplicarTarefaAoGrupo(existente, comando.tarefa);
     await encerrarVisao(comando.aba);
   }
@@ -74,7 +76,8 @@ async function abrir(comando) {
   listasPaineis.delete(aba.id);
   const grupo = comando.aba ? aba.groupId : await organizarAba(aba, comando.url, comando.tarefa);
   await assumirControle(aba);
-  return { ...await dadosAba(await chrome.tabs.get(aba.id)), grupo };
+  const resultado = { ...await dadosAba(await chrome.tabs.get(aba.id)), grupo };
+  return complementar(resultado, comando, new URL(comando.url).origin, urlAnterior);
 }
 
 async function observar(aba, vinculo, comando) {
@@ -86,13 +89,14 @@ async function observar(aba, vinculo, comando) {
     throw new Error("A continuação não está disponível. Comece uma leitura nova.");
   }
   const conteudo = anterior?.conteudo ?? comando.conteudo;
-  await assumirControle(aba);
-  const observacao = await lerAba(vinculo, conteudo, anterior?.observacao);
+  const formulario = anterior?.formulario ?? (comando.formulario === true);
+  if (!comando.ler) await assumirControle(aba);
+  const observacao = await lerAba(vinculo, conteudo, anterior?.observacao, formulario);
   const id = crypto.randomUUID();
   const { cortes } = observacao;
   const continua = cortes.controles || cortes.texto === true;
-  leituras.set(aba.id, { id, origem: vinculo.origem, observacao, conteudo, continua, ate: Date.now() + validadeLeitura });
-  const controles = observacao.controles.map(({ id: numero, tipo, rotulo, opcoes, atual }) => ({ id: numero, tipo, rotulo, opcoes, atual }));
+  leituras.set(aba.id, { id, origem: vinculo.origem, observacao, conteudo, formulario, continua, ate: Date.now() + validadeLeitura });
+  const controles = observacao.controles.map(({ destino, ...controle }) => controle);
   const resposta = { aba: aba.id, leitura: id, controles, cortes };
   if (conteudo) resposta.texto = observacao.texto;
   if (continua) resposta.continuar = id;
@@ -107,6 +111,7 @@ async function alterar(aba, vinculo, comando) {
   const alvo = leitura.observacao.controles.find(controle => controle.id === comando.controle);
   const tipos = comando.operacao === "clicar" ? ["clicar", "abrir"] : [comando.operacao];
   if (!alvo || !tipos.includes(alvo.tipo)) throw new Error("O controle não corresponde à operação pedida.");
+  if (alvo.desativado || alvo.somenteLeitura) throw new Error("O controle está desativado ou é somente leitura.");
   leituras.delete(aba.id);
   await assumirControle(aba);
   invalidarCaptura(aba.id);
@@ -114,7 +119,9 @@ async function alterar(aba, vinculo, comando) {
     tipo: alvo.tipo, alvo: alvo.id, opcao: comando.opcao, texto: comando.texto
   });
   await guardarPonteiro(aba.id, posicaoPonteiro);
-  return { aba: aba.id, executada: true };
+  // A página agenda a navegação por link para depois da confirmação do clique.
+  const aguardarSaida = alvo.tipo === "abrir" && alvo.destino !== aba.url;
+  return { aba: aba.id, executada: true, aguardarSaida };
 }
 
 async function listarPaineis(aba, vinculo) {
@@ -159,8 +166,20 @@ export async function executarComando(dados) {
   }
 
   const aba = await resolverAba(comando);
-  if (comando.operacao === "focar") return focar(aba, comando.tarefa);
   const vinculo = { abaId: aba.id, origem: urlWeb(aba.url).origin };
+  const { aguardarSaida, ...resultado } = await executarNaAba(aba, vinculo, comando);
+  return complementar(resultado, comando, vinculo.origem, aguardarSaida ? aba.url : undefined);
+}
+
+async function executarNaAba(aba, vinculo, comando) {
+  if (comando.operacao === "focar") return focar(aba, comando.tarefa);
+  if (comando.operacao === "digitar") {
+    await assumirControle(aba);
+    leituras.delete(aba.id);
+    invalidarCaptura(aba.id);
+    const { executada } = await digitarNaAba(vinculo, comando.texto);
+    return { aba: aba.id, executada };
+  }
   if (comando.operacao === "capturar") {
     if (!comando.captura) await assumirControle(aba);
     return capturarAba(vinculo, comando.captura);
@@ -175,6 +194,48 @@ export async function executarComando(dados) {
   if (comando.operacao === "paineis") return listarPaineis(aba, vinculo);
   if (comando.operacao === "rolar") return rolar(aba, vinculo, comando);
   return alterar(aba, vinculo, comando);
+}
+
+async function aguardarPagina(id, origem, urlAnterior) {
+  const limite = Date.now() + 5000;
+  do {
+    const aba = await chrome.tabs.get(id);
+    if (aba.status === "complete" && !aba.pendingUrl && aba.url !== urlAnterior) {
+      if (urlWeb(aba.url)?.origin !== origem) throw new Error("Confira a nova origem da aba antes de observá-la.");
+      return aba;
+    }
+    await new Promise(resolve => setTimeout(resolve, 80));
+  } while (Date.now() < limite);
+  throw new Error("A página ainda está carregando. Observe a aba novamente.");
+}
+
+// Uma falha ao observar a página depois da ação não apaga a confirmação da ação.
+async function complementar(resultado, comando, origem, urlAnterior) {
+  if (!comando.ler && !comando.capturar) return resultado;
+  const vinculo = { abaId: resultado.aba, origem };
+  let aba;
+  try {
+    aba = await aguardarPagina(resultado.aba, origem, urlAnterior);
+  } catch (erro) {
+    if (comando.ler) resultado.erroLeitura = erro.message;
+    if (comando.capturar) resultado.erroCaptura = erro.message;
+    return resultado;
+  }
+  if (comando.ler) {
+    try {
+      Object.assign(resultado, await observar(aba, vinculo, comando));
+    } catch (erro) {
+      resultado.erroLeitura = erro.message;
+    }
+  }
+  if (comando.capturar) {
+    try {
+      resultado.quadro = await capturarAba(vinculo);
+    } catch (erro) {
+      resultado.erroCaptura = erro.message;
+    }
+  }
+  return resultado;
 }
 
 chrome.tabs.onRemoved.addListener(aba => {

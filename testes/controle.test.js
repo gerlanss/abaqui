@@ -81,6 +81,35 @@ test("abrir e focar aceitam um nome de tarefa curto", () => {
   assert.throws(() => validarComando({ operacao: "ler", aba: 4, tarefa: "Relatório" }), /abrir ou focar/);
 });
 
+test("digitar exige aba e texto sem referência a um controle da leitura", () => {
+  const digitar = { operacao: "digitar", aba: 4, texto: "Preço de 1.234,56" };
+  assert.deepEqual(validarComando(digitar), digitar);
+  assert.throws(() => validarComando({ ...digitar, aba: undefined }), /aba/);
+  assert.throws(() => validarComando({ ...digitar, leitura: randomUUID() }), /preencher/);
+  assert.throws(() => validarComando({ ...digitar, controle: 1 }), /preencher/);
+  for (const texto of [undefined, 43, "", "a".repeat(501)]) {
+    assert.throws(() => validarComando({ ...digitar, texto }), /texto/);
+  }
+});
+
+test("a leitura de valores e as observações adicionais dependem de pedido explícito", () => {
+  const ler = { operacao: "ler", aba: 1, conteudo: false };
+  assert.deepEqual(validarComando(ler), ler);
+  const retorno = { ler: true, conteudo: true, formulario: true, capturar: true };
+  for (const dados of [
+    { ...ler, formulario: true, capturar: true },
+    { operacao: "abrir", url: "https://example.invalid/", ...retorno },
+    { operacao: "digitar", aba: 4, texto: "10", ...retorno },
+    { operacao: "preencher", aba: 4, controle: 2, leitura: randomUUID(), texto: "", ...retorno }
+  ]) {
+    assert.deepEqual(validarComando(validarComando(dados)), dados);
+  }
+  assert.throws(() => validarComando({ operacao: "focar", aba: 4, formulario: true }), /--ler/);
+  assert.throws(() => validarComando({ operacao: "estado", ler: true }), /operação/);
+  assert.throws(() => validarComando({ operacao: "liberar", aba: 1, capturar: true }), /operação/);
+  assert.throws(() => validarComando({ ...ler, ler: true }), /operação/);
+});
+
 test("a continuação e a rolagem interna exigem referências da aba", () => {
   const id = "0f24671f-2882-42c5-8c55-916557e70864";
   const ler = { operacao: "ler", aba: 4, continuar: id, conteudo: false };

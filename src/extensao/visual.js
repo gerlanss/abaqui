@@ -3,7 +3,7 @@
 import { observarVista, apontarNaPagina } from "./aba.js";
 import { LIMITE_CAPTURA_BASE64 } from "./limites.js";
 
-const validadeCaptura = 35000;
+const validadeCaptura = 60000;
 const duracaoOciosa = 90000;
 const prazoDaImagem = 6000;
 let sessao = null;
@@ -45,8 +45,36 @@ async function abrirVisao(abaId) {
   return sessao;
 }
 
+function mesmoDocumentoEZoom(anterior, atual) {
+  return anterior.documento === atual.documento && anterior.url === atual.url &&
+    anterior.pixelsPorUnidade === atual.pixelsPorUnidade && anterior.escala === atual.escala;
+}
+
+function mesmaArea(anterior, atual) {
+  return mesmoDocumentoEZoom(anterior, atual) &&
+    anterior.largura === atual.largura && anterior.altura === atual.altura;
+}
+
+async function aguardarAreaInicial(atual, vinculo, vista) {
+  // O aviso de depuração do navegador pode reduzir a área visível logo após o attach.
+  for (let amostra = 0; amostra < 6; amostra++) {
+    await new Promise(resolve => setTimeout(resolve, amostra === 0 ? 200 : 100));
+    if (sessao !== atual) throw new Error("O navegador encerrou a captura visual.");
+    const depois = await observarVista(vinculo, vista.documento);
+    if (!mesmoDocumentoEZoom(vista, depois)) throw new Error("A página ou o zoom mudou. Capture a aba novamente.");
+    if (amostra > 0 && mesmaArea(vista, depois)) return depois;
+    vista = depois;
+  }
+  throw new Error("A área visível ainda está mudando. Capture a aba novamente.");
+}
+
+function mesmaRolagem(anterior, atual) {
+  // O navegador pode arredondar a posição fracionária ao compor o quadro.
+  return Math.abs(anterior.x - atual.x) < 1 && Math.abs(anterior.y - atual.y) < 1;
+}
+
 function conferirVista(anterior, atual) {
-  if (JSON.stringify(anterior) !== JSON.stringify(atual)) {
+  if (!mesmaArea(anterior, atual) || !mesmaRolagem(anterior, atual)) {
     throw new Error("A página ou a área visível mudou. Capture a aba novamente.");
   }
 }
@@ -79,8 +107,21 @@ async function capturarSuperficie(atual) {
   }
 }
 
+async function obterQuadro(atual, vinculo, vista) {
+  const { data } = await capturarSuperficie(atual);
+  const instante = Date.now();
+  if (!data || data.length > LIMITE_CAPTURA_BASE64) {
+    throw new Error("A captura ficou indisponível ou excedeu o tamanho aceito.");
+  }
+  const tamanho = await tamanhoDaImagem(data);
+  const depois = await observarVista(vinculo, vista.documento);
+  if (sessao !== atual) throw new Error("O navegador encerrou a captura visual.");
+  return { data, instante, tamanho, depois };
+}
+
 export async function capturarAba(vinculo, anterior) {
   const { abaId } = vinculo;
+  const iniciando = sessao?.alvo.tabId !== abaId;
   const atual = anterior ? sessao : await abrirVisao(abaId);
   const referencia = atual?.captura;
   if (anterior && (atual?.alvo.tabId !== abaId || referencia?.id !== anterior || referencia.ate <= Date.now())) {
@@ -88,23 +129,29 @@ export async function capturarAba(vinculo, anterior) {
   }
   atual.captura = null;
   renovar(atual);
-  const vista = await observarVista(vinculo, anterior ? referencia.vista.documento : undefined);
+  let vista = await observarVista(vinculo, anterior ? referencia.vista.documento : undefined);
   if (anterior && vista.url !== referencia.vista.url) {
     throw new Error("A página mudou durante a sequência de capturas.");
   }
-  const { data } = await capturarSuperficie(atual);
-  const capturadaEm = new Date().toISOString();
-  if (!data || data.length > LIMITE_CAPTURA_BASE64) {
-    throw new Error("A captura ficou indisponível ou excedeu o tamanho aceito.");
+  if (iniciando) vista = await aguardarAreaInicial(atual, vinculo, vista);
+  let quadro = await obterQuadro(atual, vinculo, vista);
+  const redimensionou = iniciando && mesmoDocumentoEZoom(vista, quadro.depois) && !mesmaArea(vista, quadro.depois);
+  const rolou = mesmaArea(vista, quadro.depois) && !mesmaRolagem(vista, quadro.depois);
+  if (redimensionou || rolou) {
+    // Descarte o quadro inconsistente e faça no máximo uma nova captura.
+    vista = redimensionou ? await aguardarAreaInicial(atual, vinculo, quadro.depois) : quadro.depois;
+    quadro = await obterQuadro(atual, vinculo, vista);
   }
-  const tamanho = await tamanhoDaImagem(data);
-  conferirVista(vista, await observarVista(vinculo, vista.documento));
-  if (sessao !== atual) throw new Error("O navegador encerrou a captura visual.");
+  conferirVista(vista, quadro.depois);
 
   const id = crypto.randomUUID();
-  atual.captura = { id, vista, ...tamanho, ate: Date.now() + validadeCaptura };
+  const ate = quadro.instante + validadeCaptura;
+  atual.captura = { id, vista, ...quadro.tamanho, ate };
   const url = new URL(vista.url);
-  return { aba: abaId, captura: id, imagem: data, ...tamanho, capturadaEm, url: url.origin + url.pathname };
+  return {
+    aba: abaId, captura: id, imagem: quadro.data, ...quadro.tamanho, url: url.origin + url.pathname,
+    capturadaEm: new Date(quadro.instante).toISOString(), validaAte: new Date(ate).toISOString()
+  };
 }
 
 export async function clicarPonto(vinculo, comando) {
@@ -133,6 +180,7 @@ export async function clicarPonto(vinculo, comando) {
   if (sessao !== atual) throw new Error("O navegador encerrou o controle visual.");
 
   await chrome.debugger.sendCommand(atual.alvo, "Input.dispatchMouseEvent", { type: "mouseMoved", ...ponto });
+  if (captura.ate <= Date.now()) throw new Error("A captura venceu. Capture essa aba novamente antes de clicar.");
   await chrome.debugger.sendCommand(atual.alvo, "Input.dispatchMouseEvent", {
     type: "mousePressed", ...ponto, button: "left", buttons: 1, clickCount: 1
   });
