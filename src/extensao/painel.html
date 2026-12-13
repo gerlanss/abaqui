@@ -1,7 +1,7 @@
 <!doctype html>
 <!--
 SEMA-GOVERNED: contratos/abaqui.sema
-Descrição: Mostra o status da ponte e permite devolver a aba.
+Descrição: Mostra a conexão e permite devolver cada aba por conversa.
 -->
 <html lang="pt-BR">
 <head>
@@ -13,20 +13,33 @@ Descrição: Mostra o status da ponte e permite devolver a aba.
 </head>
 <body>
   <header class="cabecalho">
-    <h1>Abaqui</h1>
+    <h1><img src="icones/abaqui-32.png" width="26" height="26" alt="">Abaqui</h1>
     <span id="estado-conexao" class="sinal" role="status">Conectando…</span>
   </header>
 
   <main aria-label="Controle do navegador">
-    <section class="aba" aria-labelledby="titulo-aba">
-      <div>
-        <p class="rotulo">Aba em controle</p>
-        <h2 id="titulo-aba">Nenhuma aba em controle</h2>
-        <p id="origem-aba" hidden></p>
-      </div>
-      <button id="soltar" type="button" hidden>Devolver controle</button>
-    </section>
     <p id="estado" role="status">Aguardando a conexão local.</p>
+    <p id="erro" role="alert" hidden></p>
+    <div id="conversas"></div>
+    <p id="dica" hidden>Devolver o controle mantém a aba aberta.</p>
   </main>
+
+  <template id="modelo-conversa">
+    <section class="conversa">
+      <h2></h2>
+      <ul></ul>
+    </section>
+  </template>
+  <template id="modelo-aba">
+    <li class="aba">
+      <p class="tarefa" dir="auto"></p>
+      <h3 class="titulo-aba" dir="auto"></h3>
+      <p class="origem-aba" dir="ltr"></p>
+      <div class="acoes">
+        <span class="numero"></span>
+        <button type="button">Devolver controle</button>
+      </div>
+    </li>
+  </template>
 </body>
 </html>

@@ -1,6 +1,6 @@
 // SEMA-GOVERNED: contratos/abaqui.sema
 // Descrição: Envia ao controlador um comando por meio do canal local do Windows.
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { createConnection } from "node:net";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
@@ -13,22 +13,37 @@ import { identificadorValido, NAVEGADORES, validarComando } from "../extensao/pr
 
 const pastaCapturas = fileURLToPath(new URL("../../.abaqui/capturas/", import.meta.url));
 
-function erroComPendencia(mensagem, pendencia) {
+function chaveConversa(nome) {
+  if (nome === undefined) nome = process.env.ABAQUI_CONVERSA ?? process.env.CODEX_THREAD_ID ?? process.env.CODEX_SESSION_ID;
+  if (nome === undefined) return undefined;
+  const valor = typeof nome === "string" && nome.trim();
+  if (!valor || Array.from(valor).length > 128) {
+    throw new Error("Informe um nome de conversa de 1 a 128 caracteres com --conversa.");
+  }
+  // A ponte e a extensão precisam reconhecer a conversa sem receber seu nome ou ID original.
+  return createHash("sha256").update(valor).digest("hex").slice(0, 32);
+}
+
+function erroComPendencia(mensagem, pendencia, conversa) {
   if (!pendencia) return new Error(mensagem);
   const { id, operacao, navegador, aba } = pendencia;
   const alvo = [navegador, aba === undefined ? undefined : "aba " + aba].filter(Boolean).join(", ");
   const descricao = operacao + (alvo ? " (" + alvo + ")" : "");
+  const orientacao = conversa ? " Use a mesma conversa. Se usou --conversa, repita a opção com o mesmo nome." : "";
   return Object.assign(new Error(mensagem + " Resultado de " + descricao + " ainda sem confirmação. Consulte com " +
-    "node src/agente/cli.js consultar --id " + id), { pendencia });
+    "node src/agente/cli.js consultar --id " + id + orientacao), { pendencia });
 }
 
 export async function rodarControle(dados, { endereco = ENDERECO_CONTROLE, identidade = IDENTIDADE_CONTROLE, sinal } = {}) {
-  const comando = validarComando(dados);
+  const comando = validarComando({ ...dados, conversa: chaveConversa(dados?.conversa) });
   const credencial = await readFile(identidade, "utf8").catch(erro => {
     if (erro.code === "ENOENT") throw new Error("Inicie o agente com npm start.");
     throw erro;
   });
-  const { chave } = JSON.parse(credencial);
+  const { chave, multichat } = JSON.parse(credencial);
+  if (comando.conversa && comando.operacao !== "estado" && multichat !== true) {
+    throw new Error("A ponte atual não distingue conversas. Reinicie a ponte atualizada com npm start.");
+  }
   const id = ["estado", "consultar"].includes(comando.operacao) ? undefined : randomUUID();
   return new Promise((resolve, reject) => {
     const socket = createConnection({ path: endereco, signal: sinal });
@@ -36,7 +51,7 @@ export async function rodarControle(dados, { endereco = ENDERECO_CONTROLE, ident
     let resposta = "";
     const interromper = mensagem => reject(erroComPendencia(mensagem, enviado && id ? {
       id, operacao: comando.operacao, navegador: comando.navegador, aba: comando.aba, estado: "indeterminada"
-    } : undefined));
+    } : undefined, comando.conversa));
     socket.setEncoding("utf8");
     socket.setTimeout(24000, () => socket.destroy(new Error("O Abaqui não respondeu a tempo.")));
     socket.once("error", erro => interromper(erro.code === "ENOENT" ? "Inicie o agente com npm start." :
@@ -55,7 +70,7 @@ export async function rodarControle(dados, { endereco = ENDERECO_CONTROLE, ident
       if (fim < 0) return;
       try {
         const dados = JSON.parse(resposta.slice(0, fim));
-        if (dados.erro) reject(erroComPendencia(dados.erro, dados.pendencia));
+        if (dados.erro) reject(erroComPendencia(dados.erro, dados.pendencia, comando.conversa));
         else resolve(comando.operacao === "estado" ? dados : dados.resultado);
       } catch (erro) {
         interromper(erro.message);
@@ -104,6 +119,7 @@ async function main() {
     allowPositionals: true,
     options: {
       ajuda: { type: "boolean", short: "h" },
+      conversa: { type: "string" }, ativar: { type: "boolean" },
       navegador: { type: "string" }, aba: { type: "string" }, busca: { type: "string" },
       url: { type: "string" }, tarefa: { type: "string" }, detalhes: { type: "boolean" }, conteudo: { type: "boolean" },
       formulario: { type: "boolean" }, ler: { type: "boolean" }, capturar: { type: "boolean" },
@@ -121,7 +137,7 @@ async function main() {
       "  consultar --id UUID  Confere o resultado de uma operação interrompida.",
       "  abas [--busca TERMO] [--detalhes]",
       "  focar (--aba ID | --url URL | --busca TERMO) [--tarefa NOME]",
-      "  abrir --url URL [--aba ID] [--tarefa NOME]",
+      "  abrir --url URL [--aba ID] [--tarefa NOME] [--ativar]",
       "  ler [--aba ID] [--conteudo] [--formulario] [--capturar]",
       "  ler --aba ID --continuar UUID",
       "  capturar [--aba ID] [--arquivo CAMINHO.jpg | --quadros N --intervalo MS]",
@@ -137,6 +153,10 @@ async function main() {
       "  liberar [--aba ID]    Fecha uma aba auxiliar aberta pelo Abaqui ou devolve uma aba existente.",
       "  fechar --aba ID [--leitura UUID]   Fecha só a aba indicada, sem ativá-la. Abas pessoais ou devolvidas exigem uma leitura recente.",
       "Acrescente --ler [--conteudo] [--formulario] ou --capturar às ações para conferir o resultado.",
+      "Use --conversa NOME em todos os comandos do mesmo trabalho, inclusive consultar.",
+      "Sem essa opção, a CLI usa ABAQUI_CONVERSA, CODEX_THREAD_ID ou CODEX_SESSION_ID, nessa ordem.",
+      "Em uma conversa, abrir usa o segundo plano por padrão. Use --ativar para trazer a aba à frente.",
+      "Informe --aba ID para selecionar uma aba existente ou distinguir várias abas da sua conversa.",
       "Escolha o destino com --navegador <" + NAVEGADORES.join("|") + ">."
     ].join("\n"));
     return;

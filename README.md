@@ -6,13 +6,16 @@
 
 **[☕ Support on Ko-fi](https://ko-fi.com/otimitare)**
 
-![Version](https://img.shields.io/badge/version-0.8.0-blue)
+![Version](https://img.shields.io/badge/version-0.9.0-blue)
 ![Node.js](https://img.shields.io/badge/node-%3E%3D22-green)
 ![Platform](https://img.shields.io/badge/platform-Windows-blue)
 
-Abaqui is a local bridge between your assistant and Microsoft Edge, Chrome or Brave on Windows. The assistant sends a command through the CLI, and the extension runs it in the selected browser. The side panel shows the connection and lets you return control of the tab.
+Abaqui is a local bridge between your assistant and Microsoft Edge, Chrome or Brave on Windows. Multiple chats can work in separate tabs of the same signed-in browser. The side panel groups tabs by conversation and lets you take back any one of them.
 
-![Abaqui selecting November in the local demo, with the extension panel showing the tab under control](assets/readme/abaqui-demo.png)
+<p align="center">
+  <img width="62%" src="assets/readme/abaqui-demo.png" alt="Abaqui selecting November in the local orders demo">
+  <img width="35%" src="assets/readme/abaqui-conversas.png" alt="Abaqui showing separate chats for November and December orders, with a return button for each tab">
+</p>
 
 ## Quick start
 
@@ -29,7 +32,7 @@ npm start
 2. Enable **Developer mode**, choose **Load unpacked** and select `src/extensao` from this repository.
 3. Open the side panel from the Abaqui toolbar icon and check **Conexão local**. Try the fictional orders report at `http://127.0.0.1:17661/demo`.
 
-Run `npm run instalar` again after updating the checkout. Restart the bridge and use **Reload** on the extension card. **Ctrl+C** stops the bridge.
+Run `npm run instalar` again after updating the checkout. Stop the previous bridge with **Ctrl+C**, run `npm start` and use **Reload** on each extension card. Identified chats require both the bridge and extension to support conversations.
 
 ## Use with an assistant
 
@@ -49,6 +52,35 @@ node src/agente/cli.js abas --busca pedidos --detalhes --navegador edge
 node src/agente/cli.js ler --aba ID --conteudo --navegador edge
 node src/agente/cli.js devolver --aba ID --navegador edge
 ```
+
+## Work in several chats at once
+
+Codex chats get separate identities automatically when the CLI receives `CODEX_THREAD_ID` or `CODEX_SESSION_ID`. Run `estado` to match your chat to its short label in the panel. Each chat can reserve multiple tabs, even when two chats use the same task name.
+
+In other clients, choose a unique, stable ID per chat. Pass it on **every** call, including `consultar` and cleanup. The CLI checks `--conversa`, `ABAQUI_CONVERSA`, `CODEX_THREAD_ID` and `CODEX_SESSION_ID` in that order. Without any of them, commands share the original local session and opening a tab activates it.
+
+For example, open the demo in two PowerShell sessions. Keep both tabs open while you inspect the side panel, then replace `ID` in each return command with the `aba` value from that terminal.
+
+```powershell
+# Terminal 1
+$env:ABAQUI_CONVERSA = [guid]::NewGuid().ToString()
+node src/agente/cli.js abrir --navegador chrome --url http://127.0.0.1:17661/demo --tarefa "Orders" --ler
+node src/agente/cli.js devolver --navegador chrome --aba ID
+```
+
+```powershell
+# Terminal 2
+node src/agente/cli.js abrir --navegador chrome --conversa review-72 --url http://127.0.0.1:17661/demo --tarefa "Orders" --ler
+node src/agente/cli.js devolver --navegador chrome --conversa review-72 --aba ID
+```
+
+Use the returned `aba` ID for each tab. In an identified chat, `abrir` works in the background by default. Use `abrir --ativar` to select the tab or `focar --aba ID` to bring its window forward. With no unambiguous reservation, specify a target instead of relying on the active tab.
+
+- **Different tabs** can read, fill forms, capture images and click independently. Each tab has its own pointer and latest capture. Commands for the same tab run in order.
+- **One chat per tab.** Another chat sees `ocupada: true` in `abas`, without a title or URL, and cannot take over, navigate or close the tab. Use another tab or wait for its owner to return it. **Devolver controle** releases just the selected tab.
+- **One shared profile.** Cookies, sign-ins and changes to a site's account are shared. Signing out in one tab can affect the others. Each window still has one active tab. Conversation IDs coordinate trusted local clients and provide no separate security boundary.
+
+## Read a page
 
 `ler` returns controls from the main document, including ARIA tabs, ARIA buttons and editable fields. Add `--conteudo` to get visible text. Use the reading ID with `clicar`, `preencher` or `selecionar`.
 
@@ -86,7 +118,7 @@ The response includes a fresh reading ID for `--ler` and capture details under `
 
 ## Name tab groups by task
 
-Use `abrir --tarefa` with a short name that describes the work. Tabs opened with the same task in the same browser window share a group, even when the work spans multiple sites. Without a task name, Abaqui groups new tabs by site and uses the page title when available.
+Use `abrir --tarefa` with a short name that describes the work. Tabs opened by the same conversation for the same task in the same window share a group, even across sites. Without a task name, Abaqui groups new tabs by site within each conversation and uses the page title when available.
 
 ```powershell
 node src/agente/cli.js abrir --url http://127.0.0.1:17661/demo --tarefa "Revisão de entregas" --navegador edge
@@ -106,7 +138,7 @@ node src/agente/cli.js rolar --aba ID --paineis UUID --painel 2 --pixels 500 --n
 
 ## Check an interrupted operation
 
-If the connection breaks or the response times out while a command is in flight, the CLI reports the operation and request ID. Look up that ID before deciding whether to run another command.
+If the connection breaks or the response times out while a command is in flight, the CLI reports the operation and request ID. Look up that ID from the same conversation before retrying. A different conversation receives `desconhecida`.
 
 ```powershell
 node src/agente/cli.js consultar --id UUID
@@ -144,7 +176,9 @@ node src/agente/cli.js fechar --aba ID --navegador edge
 
 Check `fechada` in the response. To close a temporary tab, use `liberar` or `fechar` directly. Calling `devolver` first releases ownership. A reading used for closing must be the latest one for the same tab, document and URL, and less than two minutes old.
 
-After an extension reload, Abaqui can recognize a managed tab by matching its tab, window, group and document IDs. It stores only those identifiers locally for this check and clears the record when the tab closes or is returned. Private browsing tabs are excluded from recovery. A matching title, group name or URL alone is insufficient.
+After an extension reload, Abaqui can recover a managed tab's reservation by matching its tab, window, group and document IDs. The local record includes those identifiers plus a hash of the conversation ID when available. The CLI keeps the original conversation ID out of the bridge and extension. Closing or returning the tab clears the record. Private browsing tabs are excluded from recovery. A matching title, group name or URL alone is insufficient.
+
+Recovered reservations appear as **Pausada** in the panel. Check the tab ID and take a new reading or capture before continuing. You can also return a paused tab from the panel.
 
 ## Privacy
 
@@ -160,7 +194,7 @@ node testes/controlador-navegador.js
 node testes/controlador-navegador.js --todos
 ```
 
-`--todos` uses the installed copies of Edge, Chrome and Brave with the same test bridge.
+`--todos` uses the installed copies of Edge, Chrome and Brave with the same test bridge. In each browser the suite simulates four conversations sharing eight tabs, checks concurrent reads, clicks and typing, then tests competing claims and stale panel actions. It also verifies reservation recovery after an extension reload.
 
 ## License
 

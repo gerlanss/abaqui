@@ -1,6 +1,6 @@
 ---
 name: abaqui
-description: Opera abas reais no Edge, Chrome e Brave no Windows pela extensão Abaqui e sua CLI local. Use quando o usuário mencionar o Abaqui ou pedir para ler, navegar, preencher formulários, interagir, fechar ou devolver abas.
+description: Opera abas reais por conversa no Edge, Chrome e Brave no Windows pela extensão Abaqui e sua CLI local. Use quando o usuário mencionar o Abaqui ou pedir para ler, navegar, preencher formulários, interagir, fechar ou devolver abas.
 ---
 
 # Abaqui
@@ -9,15 +9,23 @@ Execute `node src/agente/cli.js` na raiz do clone do Abaqui. Se houver um `insta
 
 ## Conectar os navegadores
 
-Para instalar ou atualizar o Abaqui e sua skill no Codex, rode `npm run instalar` no clone. Deixe `npm start` em execução para conectar o navegador à CLI. O painel do navegador mostra o estado da ponte e a aba em uso.
+Para instalar ou atualizar o Abaqui e sua skill no Codex, rode `npm run instalar` no clone. Deixe `npm start` em execução para conectar o navegador à CLI. O painel mostra a conexão, as conversas, as tarefas e as abas reservadas.
 
 Uma única instância atende Edge, Chrome e Brave. Em cada navegador desejado, abra `edge://extensions`, `chrome://extensions` ou `brave://extensions`, habilite o modo do desenvolvedor e carregue a mesma pasta `src/extensao` sem compactação. Use **Recarregar** no cartão do Abaqui para aplicar atualizações. A conexão é automática enquanto o agente está ativo. Confira com `node src/agente/cli.js estado`.
+
+## Trabalhar com várias conversas no mesmo navegador
+
+- No Codex, a CLI identifica o chat por `CODEX_THREAD_ID` ou, na ausência dele, `CODEX_SESSION_ID`. Confira o rótulo curto de `conversa` em `estado` e no painel. Mantenha essa identidade durante a tarefa.
+- Se o assistente não fornece uma identidade por conversa, gere uma vez um identificador exclusivo, por exemplo com `[guid]::NewGuid().ToString()` no PowerShell. Repita `--conversa ID` em **todos** os comandos do chat, inclusive `estado`, `consultar` e os de encerramento. Outra opção é definir `ABAQUI_CONVERSA` só no ambiente desse chat. A opção explícita tem prioridade sobre a variável, que tem prioridade sobre os IDs do Codex. Sem identificação, os comandos compartilham a sessão local.
+- Registre o navegador e o ID de cada aba da conversa. Use `--aba ID` para direcionar as ações. É possível trabalhar em paralelo em abas diferentes. Na mesma aba, aguarde o resultado de cada ação e use a leitura ou captura mais recente daquela aba.
+- Se aparecer `ocupada: true`, outra conversa reservou a aba. Abra uma aba própria para o trabalho ou aguarde a devolução. Preserve as reservas das outras conversas. O painel permite ao usuário devolver cada aba separadamente.
+- As conversas compartilham logins e dados do perfil. Considere o efeito nas outras tarefas antes de sair de uma conta ou trocar de perfil. Com identidade de conversa, `abrir` preserva a aba ativa por padrão. Só use `abrir --ativar` ou `focar` quando precisar trazer a aba à frente.
 
 ## Escolher o destino
 
 - Consulte `node src/agente/cli.js estado` para ver as conexões. Use `--navegador edge`, `--navegador chrome` ou `--navegador brave` conforme o navegador pedido. Com várias conexões, escolha um destino inequívoco antes da ação.
 - Para achar uma aba, use `abas --busca TERMO --detalhes --navegador edge`. Confirme a aba pelo título e pelo endereço. Use `focar --aba ID` para trazê-la à frente quando a tarefa pedir acompanhamento visual.
-- Use `abrir --url ENDEREÇO --tarefa "Nome curto da tarefa"` para abrir e agrupar as abas do mesmo trabalho na janela. Repita o nome nas próximas abas da tarefa. Sem `--tarefa`, o grupo é por site e usa o título da página quando disponível. Use `abrir --aba ID --url ENDEREÇO` para navegar em uma aba identificada e `focar --aba ID --tarefa "Nome"` para nomear um grupo existente.
+- Use `abrir --url ENDEREÇO --tarefa "Nome curto da tarefa"` para agrupar as abas do mesmo trabalho na janela. Repita o nome nas próximas abas da tarefa. Cada conversa tem seus próprios grupos, mesmo quando os nomes coincidem. Sem `--tarefa`, o grupo é por site e usa o título da página quando disponível. Use `abrir --aba ID --url ENDEREÇO` para navegar em uma aba identificada e `focar --aba ID --tarefa "Nome"` para nomear um grupo existente.
 
 ## Ler e interagir
 
@@ -46,7 +54,7 @@ Para resumir matérias, abra as páginas pedidas, verifique o endereço final e 
 
 ## Recuperar uma operação interrompida
 
-Se a CLI informar um identificador de operação pendente, consulte `consultar --id UUID`. A consulta pode recuperar a confirmação após a reconexão sem repetir o comando. Se o resultado seguir pendente, aguarde e consulte novamente. Se for indeterminado, desconhecido ou houver erro, confira o estado da aba antes de reemitir uma ação.
+Se a CLI informar um identificador de operação pendente, use `consultar --id UUID` na mesma conversa. A consulta pode recuperar a confirmação após a reconexão sem repetir o comando. Se o resultado seguir pendente, aguarde e consulte novamente. Se for indeterminado, desconhecido ou houver erro, confira a identidade da conversa e o estado da aba antes de reemitir uma ação.
 
 ## Fechar ou devolver a aba ao concluir
 
@@ -61,4 +69,4 @@ Em todos os comandos, informe o navegador escolhido, por exemplo `node src/agent
 
 ## Restabelecer a conexão
 
-Se o agente responder e um navegador estiver ausente de `estado`, confira a instalação da extensão nesse navegador e recarregue o cartão do Abaqui. O README do projeto descreve a instalação e a recarga. Para conferir argumentos, use `node src/agente/cli.js --ajuda`.
+Se a ponte ou a extensão ainda não distinguir conversas, preserve a identidade do chat. A v0.9.0 exige reiniciar a ponte atualizada com `npm start` e recarregar a extensão em cada navegador. Coordene a interrupção com o usuário se houver outras tarefas em andamento. Após a recarga, as abas auxiliares confirmadas podem aparecer como **Pausada**. Confirme os IDs e faça uma nova leitura ou captura para retomar. Consulte o README para a instalação e `node src/agente/cli.js --ajuda` para os argumentos.

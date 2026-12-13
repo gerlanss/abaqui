@@ -12,6 +12,10 @@ import { rodarControle } from "../src/agente/cli.js";
 import { criarServidor, escutarLocal, origemExtensao } from "../src/agente/ponte.js";
 import { ARQUIVO_IDENTIDADE } from "../src/extensao/protocolo-controle.js";
 import { testarFormularios } from "./formularios.js";
+import { testarMultichat } from "./multichat.js";
+
+// A sessão do assistente que roda a suíte não deve interferir nos testes do modo legado.
+for (const nome of ["ABAQUI_CONVERSA", "CODEX_THREAD_ID", "CODEX_SESSION_ID"]) delete process.env[nome];
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const pastaTeste = join(root, ".abaqui");
@@ -35,8 +39,9 @@ const controle = criarControle({ endereco, identidade });
 const servidor = criarServidor({ origem, controlador: controle });
 const cliente = { endereco, identidade };
 const executar = (operacao, opcoes = {}) => rodarControle({ operacao, navegador: "edge", ...opcoes }, cliente);
-async function executarCLI(...argumentos) {
-  const { stdout } = await promisify(execFile)(process.execPath, [join(agente, "cli.js"), ...argumentos]);
+const executarCLI = (...argumentos) => executarComAmbiente(process.env, ...argumentos);
+async function executarComAmbiente(env, ...argumentos) {
+  const { stdout } = await promisify(execFile)(process.execPath, [join(agente, "cli.js"), ...argumentos], { env });
   return JSON.parse(stdout);
 }
 
@@ -83,15 +88,23 @@ async function iniciarNavegador(nome, caminhoRelativo) {
 
 async function testarRecarga(nome, contexto, url) {
   const chamar = (operacao, opcoes) => executar(operacao, { ...opcoes, navegador: nome });
-  const abrir = () => Promise.all([
+  const abrir = conversa => Promise.all([
     contexto.waitForEvent("page"),
-    chamar("abrir", { url, tarefa: "Teste de recarga", ler: true })
+    chamar("abrir", { url, tarefa: "Teste de recarga", ler: true, conversa })
   ]);
   const [temporaria, criada] = await abrir();
   const [devolvida, outra] = await abrir();
   assert(criada.leitura && criada.abertaPeloAbaqui && criada.grupo >= 0);
   assert.equal(outra.grupo, criada.grupo);
+  await assert.rejects(chamar("fechar", { aba: criada.aba, conversa: "Conversa A" }), /outra conversa/i);
   assert.deepEqual(await chamar("devolver", { aba: outra.aba }), { aba: outra.aba, fechada: false });
+  const protegidas = [];
+  for (const conversa of ["Conversa A", "Conversa B"]) {
+    const [pagina, { aba, leitura }] = await abrir(conversa);
+    assert(leitura);
+    const inicio = await pagina.evaluate(() => performance.timeOrigin);
+    protegidas.push({ conversa, aba, pagina, inicio });
+  }
 
   // Mesmo endereço e mesmo grupo não bastam para uma aba pertencer ao Abaqui.
   const pessoal = await contexto.newPage();
@@ -141,6 +154,27 @@ async function testarRecarga(nome, contexto, url) {
   const recuperadas = await contexto.serviceWorkers().find(daExtensao).evaluate(async () =>
     (await chrome.storage.local.get("abaquiAbasAuxiliares")).abaquiAbasAuxiliares.map(([id]) => id));
   assert(recuperadas.includes(criada.aba) && !recuperadas.includes(idPessoal));
+  await assert.rejects(chamar("ler", { conversa: "Nova conversa" }), /--aba/);
+  await assert.rejects(chamar("fechar", { aba: criada.aba, conversa: "Conversa A" }), /outra conversa/i);
+  for (const { aba, conversa, pagina, inicio } of protegidas) {
+    assert.equal(await pagina.evaluate(() => performance.timeOrigin), inicio);
+    assert(recuperadas.includes(aba) && situacao(aba).ocupada);
+    const minha = (await chamar("abas", { conversa })).abas.find(item => item.aba === aba);
+    assert(minha.abertaPeloAbaqui && !minha.ocupada && !minha.controlada);
+    const alheia = protegidas.find(item => item.conversa !== conversa).conversa;
+    for (const operacao of ["ler", "devolver", "fechar", "liberar"]) {
+      await assert.rejects(chamar(operacao, { conversa: alheia, aba }), /outra conversa/i);
+    }
+    await assert.rejects(chamar("ler", { aba }), /outra conversa/i);
+    assert.equal((await chamar("ler", { conversa })).aba, aba);
+    const [, adicional] = await abrir(conversa);
+    assert.equal(adicional.grupo, minha.grupo);
+    assert((await chamar("liberar", { aba: adicional.aba, conversa })).fechada);
+    assert(!pagina.isClosed());
+  }
+  for (const { aba, conversa } of protegidas) {
+    assert.deepEqual(await chamar("liberar", { aba, conversa }), { aba, fechada: true });
+  }
   for (const aba of [outra.aba, idPessoal]) {
     assert.equal(situacao(aba).abertaPeloAbaqui, false);
     assert.deepEqual(await chamar("liberar", { aba }), { aba, fechada: false });
@@ -450,8 +484,9 @@ try {
   await painel.setViewportSize({ width: 390, height: 840 });
   await painel.goto(origem + "/painel.html");
   await painel.locator("#estado-conexao").filter({ hasText: "Conexão local" }).waitFor({ timeout: 8000 });
-  const devolver = painel.getByRole("button", { name: "Devolver controle" });
-  await devolver.waitFor({ state: "visible" });
+  const itemPainel = aba => painel.locator('[data-aba="' + aba + '"]');
+  const botaoDevolver = aba => itemPainel(aba).getByRole("button", { name: "Devolver controle", exact: true });
+  await botaoDevolver(segunda.aba).waitFor({ state: "visible" });
   assert(await painel.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   await painel.waitForFunction(async grupo => (await chrome.tabGroups.get(grupo)).title === "Relatório de pedidos",
     segunda.grupo, { polling: 100, timeout: 4000 });
@@ -472,7 +507,8 @@ try {
   const seletorPendente = leituraPendente.controles.find(controle => controle.tipo === "selecionar");
   assert(seletorPendente);
   await seta.waitFor({ state: "visible" });
-  await painel.locator("#titulo-aba").filter({ hasText: "Relatório de pedidos" }).waitFor();
+  await itemPainel(foco.aba).locator(".titulo-aba").filter({ hasText: "Relatório de pedidos" }).waitFor();
+  const devolver = botaoDevolver(foco.aba);
   await devolver.click();
   await devolver.waitFor({ state: "hidden" });
   await indicador.waitFor({ state: "hidden" });
@@ -827,8 +863,9 @@ try {
       const quadro = await executar("capturar", { navegador: nome, aba: leitura.aba });
       assert.match(quadro.imagem, /^\/9j\//);
       assert.equal(quadro.url, url);
-      const aberta = await executar("abrir", { navegador: nome, url });
-      assert(aberta.grupo >= 0 && aberta.abertaPeloAbaqui);
+      // A extensão recusa fechar uma aba enquanto a navegação está pendente.
+      const aberta = await executar("abrir", { navegador: nome, url, ler: true });
+      assert(aberta.leitura && aberta.grupo >= 0 && aberta.abertaPeloAbaqui);
       assert.deepEqual(await executar("liberar", { navegador: nome, aba: aberta.aba }), { aba: aberta.aba, fechada: true });
       assert.equal(pagina.isClosed(), false);
     }));
@@ -836,6 +873,10 @@ try {
   }
 
   await Promise.all(Array.from(contextos, ([nome, contexto]) => testarRecarga(nome, contexto, destino + "/demo")));
+  // Limite o teste de oito capturas simultâneas a um navegador de cada vez.
+  for (const [nome, contexto] of contextos) {
+    await testarMultichat({ nome, contexto, origem, url: destino + "/demo", executar, executarComAmbiente, pontoDaImagem });
+  }
 } finally {
   await Promise.all(Array.from(contextos.values(), contexto => contexto.close()));
   await controle.encerrar();

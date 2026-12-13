@@ -6,7 +6,7 @@ import {
   identificadorValido
 } from "./protocolo-controle.js";
 import { executarComando } from "./controlador.js";
-import { abaEmControle, desmarcarControle } from "./abasControle.js";
+import { desmarcarControle } from "./abasControle.js";
 import { encerrarVisao } from "./visual.js";
 
 const alarme = "abaqui-controlador";
@@ -20,11 +20,14 @@ let autenticada = false;
 let conectando = false;
 let tentativa;
 let atraso = 2400;
-let fila = Promise.resolve();
+const emCurso = new Set();
+let limpeza = Promise.resolve();
 
-function enfileirar(acao) {
-  const execucao = fila.then(acao);
-  fila = execucao.catch(() => {});
+function acompanhar(acao) {
+  const execucao = limpeza.then(acao);
+  emCurso.add(execucao);
+  const remover = () => emCurso.delete(execucao);
+  execucao.then(remover, remover);
   return execucao;
 }
 
@@ -32,11 +35,8 @@ export function controleConectado() {
   return autenticada && conexao?.readyState === WebSocket.OPEN;
 }
 
-export function devolverControle() {
-  return enfileirar(async () => {
-    const aba = await abaEmControle();
-    if (aba) await executarComando({ operacao: "devolver", aba: aba.id });
-  });
+export function devolverControle(id, vinculo) {
+  return acompanhar(() => executarComando({ operacao: "devolver", aba: id }, { vinculoPainel: vinculo }));
 }
 
 async function identificarNavegador() {
@@ -85,10 +85,13 @@ function responder(socket, chave, mensagem, resultado, recuperar) {
 
 async function cumprir(socket, chave, mensagem, recuperar) {
   let resposta;
-  try {
+  function conferirPrazo() {
     if (socket.readyState !== WebSocket.OPEN) throw new Error("A extensão se desconectou antes de iniciar o comando.");
     if (!Number.isFinite(mensagem.ate) || mensagem.ate <= Date.now()) throw new Error("O comando venceu antes de ser executado.");
-    resposta = { resultado: await executarComando(mensagem.comando) };
+  }
+  try {
+    conferirPrazo();
+    resposta = { resultado: await executarComando(mensagem.comando, { conferirPrazo }) };
   } catch (erro) {
     resposta = { erro: String(erro?.message ?? erro).slice(0, 280) };
   }
@@ -96,7 +99,7 @@ async function cumprir(socket, chave, mensagem, recuperar) {
 }
 
 async function conectar() {
-  if (conectando || conexao?.readyState === WebSocket.OPEN || conexao?.readyState === WebSocket.CONNECTING) return;
+  if (conectando || conexao) return;
   conectando = true;
   try {
     const arquivo = await fetch(chrome.runtime.getURL(ARQUIVO_IDENTIDADE), { cache: "no-store" });
@@ -112,7 +115,7 @@ async function conectar() {
     let recuperar = false;
     socket.addEventListener("open", () => {
       atraso = 2400;
-      socket.send(JSON.stringify({ tipo: "inicio", chave, navegador, sessao }));
+      socket.send(JSON.stringify({ tipo: "inicio", chave, navegador, sessao, multichat: true }));
       pulso = setInterval(() => {
         if (socket.readyState === WebSocket.OPEN) socket.send('{"tipo":"pulso"}');
       }, 18000);
@@ -136,7 +139,7 @@ async function conectar() {
         }
       } else if (autenticada && identificadorValido(mensagem?.id)) {
         if (mensagem.tipo === "recebido") descartarResposta(mensagem.id);
-        if (mensagem.tipo === "comando") enfileirar(() => cumprir(socket, chave, mensagem, recuperar));
+        if (mensagem.tipo === "comando") acompanhar(() => cumprir(socket, chave, mensagem, recuperar));
       }
     });
     socket.addEventListener("error", () => socket.close());
@@ -146,10 +149,11 @@ async function conectar() {
         conexao = null;
         autenticada = false;
         recuperacaoAtiva = false;
-        enfileirar(async () => {
+        // Só a desconexão exige aguardar todas as abas antes de limpar a sessão.
+        limpeza = Promise.allSettled([limpeza, ...emCurso]).then(async () => {
           await encerrarVisao();
           await desmarcarControle();
-        });
+        }).catch(erro => console.warn("Não foi possível limpar o controle das abas.", erro));
       }
       tentarDepois();
     });

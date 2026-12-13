@@ -34,9 +34,25 @@ function inteiro(valor, campo, minimo, maximo) {
   return valor;
 }
 
+export function rotuloConversa(conversa) {
+  return conversa ? "Conversa " + conversa.slice(0, 8) : "Sessão local";
+}
+
 export function validarComando(dados) {
   if (!dados || !OPERACOES.includes(dados.operacao)) throw new Error("Operação desconhecida. Use --ajuda.");
   const comando = { operacao: dados.operacao };
+  if (dados.conversa !== undefined) {
+    if (typeof dados.conversa !== "string" || !/^[0-9a-f]{32}$/.test(dados.conversa)) {
+      throw new Error("Identificador de conversa inválido.");
+    }
+    comando.conversa = dados.conversa;
+  }
+  if (dados.ativar !== undefined) {
+    if (comando.operacao !== "abrir" || typeof dados.ativar !== "boolean") {
+      throw new Error("Use --ativar apenas com abrir.");
+    }
+    if (dados.ativar) comando.ativar = true;
+  }
   if (dados.ler === true || dados.capturar === true) {
     const capturaDaLeitura = comando.operacao === "ler" && dados.ler !== true;
     if (!acoesComRetorno.has(comando.operacao) && !capturaDaLeitura) {

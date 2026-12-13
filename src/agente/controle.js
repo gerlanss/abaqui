@@ -9,7 +9,7 @@ import { WebSocket, WebSocketServer } from "ws";
 import { HOST_LOCAL, LIMITE_RESPOSTA } from "../extensao/limites.js";
 import {
   ARQUIVO_IDENTIDADE, CAMINHO_CONTROLE, LIMITE_BYTES_RESULTADOS, LIMITE_RESULTADOS,
-  NAVEGADORES, VALIDADE_RESULTADO, identificadorValido, validarComando
+  NAVEGADORES, VALIDADE_RESULTADO, identificadorValido, rotuloConversa, validarComando
 } from "../extensao/protocolo-controle.js";
 
 const raiz = fileURLToPath(new URL("../../", import.meta.url)).toLowerCase();
@@ -104,12 +104,15 @@ export function criarControle({
     if (comando.operacao === "consultar") {
       limparOperacoes();
       const registro = operacoes.get(comando.id);
-      return { resultado: registro ? { ...dadosOperacao(registro), ...registro.resposta } : { id: comando.id, estado: "desconhecida" } };
+      if (!registro || registro.conversa !== comando.conversa) return { resultado: { id: comando.id, estado: "desconhecida" } };
+      return { resultado: { ...dadosOperacao(registro), ...registro.resposta } };
     }
     const destinos = [...navegadoresAtivos].filter(([ws, { nome }]) => ws.readyState === WebSocket.OPEN &&
       (!comando.navegador || comando.navegador === nome));
     if (comando.operacao === "estado") {
-      return { conectados: destinos.map(([, { nome }]) => nome) };
+      const estado = { conectados: destinos.map(([, { nome }]) => nome) };
+      if (comando.conversa) estado.conversa = rotuloConversa(comando.conversa);
+      return estado;
     }
     if (!destinos.length) throw new Error("A extensão atualizada ainda não conectou a esse navegador.");
     if (destinos.length > 1) {
@@ -117,18 +120,21 @@ export function criarControle({
       if (nomes.size > 1) throw new Error("Há mais de um navegador conectado. Escolha o destino com --navegador.");
       throw new Error("Há mais de um perfil deste navegador conectado. Deixe aberto o perfil que deseja usar.");
     }
+    const [socket, { nome, sessao, multichat }] = destinos[0];
+    if (comando.conversa && !multichat) {
+      throw new Error("A extensão conectada não distingue conversas. Atualize o Abaqui e recarregue a extensão no navegador.");
+    }
     if (idCliente !== undefined && !identificadorValido(idCliente)) throw new Error("Identificador de operação inválido.");
     limparOperacoes();
     const id = idCliente?.toLowerCase() ?? randomUUID();
     if (operacoes.has(id)) throw new Error("Identificador de operação já utilizado. Consulte o resultado com consultar --id " + id + ".");
     limparOperacoes(1);
     if (operacoes.size >= LIMITE_RESULTADOS) throw new Error("O Abaqui tem muitas operações aguardando confirmação.");
-    const [socket, { nome, sessao }] = destinos[0];
     const ate = Date.now() + tempoResposta;
     return new Promise(resolver => {
       const dados = { id, operacao: comando.operacao, navegador: nome };
       if (comando.aba !== undefined) dados.aba = comando.aba;
-      const registro = { dados, socket, sessao, estado: "pendente", tamanho: 0, resolver };
+      const registro = { dados, socket, sessao, conversa: comando.conversa, estado: "pendente", tamanho: 0, resolver };
       registro.timer = setTimeout(() => interromper(registro, "O navegador não confirmou a execução a tempo."), tempoResposta);
       operacoes.set(id, registro);
       socket.send(JSON.stringify({ tipo: "comando", id, ate, comando }), erro => {
@@ -173,7 +179,7 @@ export function criarControle({
       socket.close(1008, "Identidade local inválida");
       return;
     }
-    navegadoresAtivos.set(socket, { nome: mensagem.navegador, sessao: mensagem.sessao });
+    navegadoresAtivos.set(socket, { nome: mensagem.navegador, sessao: mensagem.sessao, multichat: mensagem.multichat === true });
     socket.send(JSON.stringify({ tipo: "conectado", recuperacao: mensagem.sessao ? true : undefined }));
   }
 
@@ -225,7 +231,7 @@ export function criarControle({
           resolve();
         });
       });
-      await writeFile(identidade, JSON.stringify({ chave }), { mode: 0o600 });
+      await writeFile(identidade, JSON.stringify({ chave, multichat: true }), { mode: 0o600 });
     },
     async encerrar() {
       clearInterval(limpeza);

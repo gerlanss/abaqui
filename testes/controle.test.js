@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import test from "node:test";
@@ -10,6 +10,10 @@ import { ENDERECO_CONTROLE, criarControle } from "../src/agente/controle.js";
 import { rodarControle } from "../src/agente/cli.js";
 import { criarServidor, escutarLocal } from "../src/agente/ponte.js";
 import { CAMINHO_CONTROLE, validarComando } from "../src/extensao/protocolo-controle.js";
+
+// Não herde a conversa real do assistente que iniciou o processo de teste.
+const variaveisConversa = ["ABAQUI_CONVERSA", "CODEX_THREAD_ID", "CODEX_SESSION_ID"];
+for (const variavel of variaveisConversa) delete process.env[variavel];
 
 async function iniciarControleTeste(t, opcoes) {
   await mkdir(".abaqui", { recursive: true });
@@ -36,11 +40,11 @@ async function proximaMensagem(socket) {
   return JSON.parse(dados.toString());
 }
 
-async function conectarExtensao({ origem, chave, url }, sessao) {
+async function conectarExtensao({ origem, chave, url }, sessao, multichat) {
   const extensao = new WebSocket(url, { origin: origem });
   await once(extensao, "open");
   const resposta = proximaMensagem(extensao);
-  extensao.send(JSON.stringify({ tipo: "inicio", chave, navegador: "edge", sessao }));
+  extensao.send(JSON.stringify({ tipo: "inicio", chave, navegador: "edge", sessao, multichat }));
   assert.deepEqual(await resposta, sessao ? { tipo: "conectado", recuperacao: true } : { tipo: "conectado" });
   return extensao;
 }
@@ -68,6 +72,91 @@ test("o controlador aceita apenas operações tipadas e endereços web", () => {
   assert.throws(() => validarComando({ operacao: "consultar", id: "inválido" }), /--id/);
   assert.deepEqual(validarComando({ operacao: "consultar", id: ponto.captura.toUpperCase() }), { operacao: "consultar", id: ponto.captura });
   assert.equal(validarComando({ operacao: "abrir", url: "https://example.invalid" }).url, "https://example.invalid/");
+});
+
+test("o protocolo conserva a chave opaca da conversa e só permite ativar em abrir", () => {
+  const conversa = "0123456789abcdef".repeat(2);
+  const abrir = { operacao: "abrir", url: "https://example.invalid/", conversa, ativar: true };
+  const consultar = { operacao: "consultar", id: randomUUID(), conversa };
+  for (const comando of [abrir, consultar, { operacao: "fechar", aba: 4, conversa }]) {
+    assert.deepEqual(validarComando(validarComando(comando)), comando);
+  }
+  for (const valor of ["", "Meu trabalho", conversa.toUpperCase(), conversa + "0", 12, null]) {
+    assert.throws(() => validarComando({ ...consultar, conversa: valor }), /conversa inválido/);
+  }
+  assert.throws(() => validarComando({ ...consultar, ativar: true }), /--ativar/);
+  assert.throws(() => validarComando({ ...abrir, ativar: "true" }), /--ativar/);
+  assert.deepEqual(validarComando({ operacao: "abrir", url: abrir.url }), { operacao: "abrir", url: abrir.url });
+});
+
+test("a CLI escolhe a conversa por prioridade sem transmitir nomes ou identificadores originais", { timeout: 5000 }, async t => {
+  const ambiente = await iniciarControleTeste(t);
+  const extensao = await conectarExtensao(ambiente, randomUUID(), true);
+  t.after(() => { for (const variavel of variaveisConversa) delete process.env[variavel]; });
+  const thread = randomUUID();
+  const sessao = randomUUID();
+  process.env.CODEX_SESSION_ID = sessao;
+  process.env.CODEX_THREAD_ID = thread;
+  process.env.ABAQUI_CONVERSA = "Tarefa ambiente";
+  const verificar = async (nome, conversa) => {
+    const pedido = proximaMensagem(extensao);
+    const operacao = rodarControle({ operacao: "abrir", url: "https://example.invalid", conversa, ativar: true }, ambiente.cliente);
+    const mensagem = await pedido;
+    const digest = createHash("sha256").update(nome).digest("hex").slice(0, 32);
+    assert.equal(mensagem.comando.conversa, digest);
+    assert.equal(mensagem.comando.ativar, true);
+    assert(!JSON.stringify(mensagem).includes(nome));
+    await confirmar(extensao, mensagem.id, { resultado: { aba: 1 } });
+    assert.deepEqual(await operacao, { aba: 1 });
+    const estado = await rodarControle({ operacao: "estado", conversa }, ambiente.cliente);
+    assert.equal(estado.conversa, "Conversa " + digest.slice(0, 8));
+  };
+  for (const conversa of ["", "  ", "a".repeat(129), null, 34]) {
+    await assert.rejects(rodarControle({ operacao: "abas", conversa }, ambiente.cliente), /--conversa/);
+  }
+  await verificar("Tarefa explícita", "  Tarefa explícita ");
+  await verificar("Tarefa ambiente");
+  delete process.env.ABAQUI_CONVERSA;
+  await verificar(thread);
+  delete process.env.CODEX_THREAD_ID;
+  await verificar(sessao);
+});
+
+test("quatro conversas compartilham uma extensão e só consultam as próprias operações", { timeout: 5000 }, async t => {
+  const ambiente = await iniciarControleTeste(t);
+  const extensao = await conectarExtensao(ambiente, randomUUID(), true);
+  const consultar = (id, conversa) => rodarControle({ operacao: "consultar", id, conversa }, ambiente.cliente);
+  const pendentes = [];
+  for (const conversa of ["um", "dois", "três", "quatro", undefined]) {
+    const pedido = proximaMensagem(extensao);
+    const operacao = rodarControle({ operacao: "ler", aba: 5, conversa }, ambiente.cliente);
+    const { id, comando } = await pedido;
+    pendentes.push({ id, conversa, chave: comando.conversa, operacao });
+    assert.equal((await consultar(id, conversa)).estado, "pendente");
+    assert.deepEqual(await consultar(id, "intrusa"), { id, estado: "desconhecida" });
+  }
+  assert.equal(new Set(pendentes.map(p => p.chave)).size, pendentes.length);
+  for (const { id, conversa, operacao } of pendentes.reverse()) {
+    const resultado = { aba: 5, leitura: randomUUID() };
+    await confirmar(extensao, id, { resultado });
+    assert.deepEqual(await operacao, resultado);
+    assert.deepEqual(await consultar(id, conversa), { id, operacao: "ler", aba: 5, navegador: "edge", estado: "concluida", resultado });
+    for (const outro of pendentes) {
+      if (outro.id !== id) assert.deepEqual(await consultar(id, outro.conversa), { id, estado: "desconhecida" });
+    }
+  }
+});
+
+test("a CLI bloqueia conversas em ponte ou extensão antigas antes de executar", async t => {
+  const ambiente = await iniciarControleTeste(t);
+  const extensao = await conectarExtensao(ambiente);
+  const comando = { operacao: "abrir", url: "https://example.invalid", conversa: "projeto" };
+  let envios = 0;
+  extensao.on("message", () => envios++);
+  await assert.rejects(rodarControle(comando, ambiente.cliente), /recarregue a extensão/);
+  await writeFile(ambiente.cliente.identidade, JSON.stringify({ chave: ambiente.chave }));
+  await assert.rejects(rodarControle(comando, ambiente.cliente), /Reinicie a ponte/);
+  assert.equal(envios, 0);
 });
 
 test("fechar exige uma aba explícita e valida a referência de leitura", () => {
@@ -182,26 +271,30 @@ test("o canal local entrega uma ação só à extensão autenticada", async t =>
 test("a consulta recupera a confirmação da mesma sessão depois da desconexão", { timeout: 5000 }, async t => {
   const ambiente = await iniciarControleTeste(t);
   const sessao = randomUUID();
-  const extensao = await conectarExtensao(ambiente, sessao);
+  const extensao = await conectarExtensao(ambiente, sessao, true);
+  const conversa = "Conversa local interrompida";
   const comando = { operacao: "rolar", aba: 9, navegador: "edge" };
   const pedido = proximaMensagem(extensao);
-  const operacao = rodarControle(comando, ambiente.cliente).catch(erro => erro);
+  const operacao = rodarControle({ ...comando, conversa }, ambiente.cliente).catch(erro => erro);
   const { id } = await pedido;
-  const consultar = () => rodarControle({ operacao: "consultar", id }, ambiente.cliente);
+  const consultar = () => rodarControle({ operacao: "consultar", id, conversa }, ambiente.cliente);
   const registro = { id, ...comando };
   assert.deepEqual(await consultar(), { ...registro, estado: "pendente" });
 
   extensao.terminate();
   const erro = await operacao;
   assert.match(erro.message, new RegExp("rolar.*edge.*aba 9.*consultar --id " + id));
+  assert.match(erro.message, /--conversa/);
+  assert(!erro.message.includes(conversa));
   assert.deepEqual(erro.pendencia, { ...registro, estado: "indeterminada" });
   assert.match((await consultar()).erro, /se desconectou/);
+  assert.deepEqual(await rodarControle({ operacao: "consultar", id }, ambiente.cliente), { id, estado: "desconhecida" });
 
   const outroPerfil = await conectarExtensao(ambiente, randomUUID());
   await confirmar(outroPerfil, id, { resultado: { aba: 42, executada: true } });
   assert.equal((await consultar()).estado, "indeterminada");
 
-  const reconectada = await conectarExtensao(ambiente, sessao);
+  const reconectada = await conectarExtensao(ambiente, sessao, true);
   const recebidas = [];
   reconectada.on("message", dados => recebidas.push(JSON.parse(dados.toString()).tipo));
   const resultado = { aba: 9, executada: true };
