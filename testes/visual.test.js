@@ -54,6 +54,8 @@ test("a primeira captura aguarda o aviso de depuração e recusa cliques depois 
 
   const primeira = await capturarAba(vinculo);
   assert.equal(primeira.tentativas, 1);
+  assert.equal(primeira.motivoNovaTentativa, undefined);
+  assert(Number.isFinite(primeira.duracaoMs) && primeira.duracaoMs >= 0);
   assert.equal(primeira.altura, 855);
   assert.deepEqual(alturasCapturadas, [855]);
   await clicarPonto(vinculo, { captura: primeira.captura, x: 80, y: 150 });
@@ -70,6 +72,7 @@ test("a primeira captura aguarda o aviso de depuração e recusa cliques depois 
   mudarDuranteCaptura = true;
   const nova = await capturarAba(vinculo);
   assert.equal(nova.tentativas, 2);
+  assert.equal(nova.motivoNovaTentativa, "redimensionamento");
   assert.equal(nova.altura, 855);
   assert.deepEqual(alturasCapturadas.slice(-2), [911, 855]);
 });
@@ -186,8 +189,12 @@ async function simularDepurador(t) {
       onDetach: { addListener(fn) { sim.cancelada = fn; } },
       async attach() { eventos.push("anexar"); },
       async detach() { eventos.push("soltar"); await sim.aoSoltar?.(); },
-      async sendCommand(alvo, metodo) {
+      async sendCommand(alvo, metodo, opcoes) {
         assert.equal(alvo.tabId, vinculo.abaId);
+        if (metodo === "Page.startScreencast" || metodo === "Page.stopScreencast") {
+          eventos.push(metodo);
+          return sim.renderizar(metodo, opcoes);
+        }
         assert.equal(metodo, "Page.captureScreenshot");
         eventos.push("capturar");
         return sim.imagem();
@@ -198,7 +205,7 @@ async function simularDepurador(t) {
   // Acelere a estabilização e os dois timeouts do depurador, mantendo o
   // orçamento do chamador e o encerramento por ociosidade em tempo real.
   const temporizador = globalThis.setTimeout;
-  const intervalos = new Map([[100, 1], [200, 1], [3000, 15], [5000, 25]]);
+  const intervalos = new Map([[100, 1], [200, 1], [1000, 10], [3000, 15], [5000, 25]]);
   t.mock.method(globalThis, "setTimeout", (acao, ms) => temporizador(acao, intervalos.get(ms) ?? ms));
   const visual = await import("../src/extensao/visual.js?simulacao=" + encodeURIComponent(t.name));
   t.after(async () => {
@@ -210,6 +217,84 @@ async function simularDepurador(t) {
   sim.devolver = () => visual.encerrarVisao(vinculo.abaId);
   return sim;
 }
+
+test("só a aba oculta mantém a renderização durante o JPEG, inclusive se o pedido expirar", async t => {
+  const sim = await simularDepurador(t);
+  sim.vista.oculta = true;
+  const inicio = "Page.startScreencast", fim = "Page.stopScreencast";
+  sim.renderizar = (metodo, opcoes) => {
+    if (metodo === inicio) assert(opcoes.everyNthFrame >= 1000);
+  };
+  sim.imagem = () => {
+    sim.imagem = () => ({ data: "AA==" });
+    return new Promise(() => {});
+  };
+  const quadro = await sim.capturar();
+  assert.equal(quadro.motivoNovaTentativa, "timeout");
+  assert.deepEqual(sim.eventos, [
+    "anexar", inicio, "capturar", fim, "soltar", "anexar", inicio, "capturar", fim
+  ]);
+  sim.eventos.length = 0;
+  sim.vista.oculta = false;
+  await sim.capturar(quadro.captura);
+  assert.deepEqual(sim.eventos, ["capturar"]);
+});
+
+test("início ou término pendente da renderização exige desanexar antes de tentar de novo", async t => {
+  const sim = await simularDepurador(t);
+  sim.vista.oculta = true;
+  const inicio = "Page.startScreencast", fim = "Page.stopScreencast";
+  for (const pendente of [inicio, fim]) {
+    sim.eventos.length = 0;
+    const atrasada = Promise.withResolvers();
+    sim.renderizar = metodo => {
+      if (metodo === pendente) {
+        sim.renderizar = () => {};
+        return atrasada.promise;
+      }
+    };
+    const quadro = await sim.capturar();
+    atrasada.resolve();
+    await sim.devolver();
+    assert.equal(quadro.tentativas, 2);
+    assert.equal(quadro.motivoNovaTentativa, "timeout");
+    assert.deepEqual(sim.eventos, ["anexar", inicio, ...(pendente === fim ? ["capturar", fim] : []),
+      "soltar", "anexar", inicio, "capturar", fim, "soltar"]);
+  }
+});
+
+test("a captura oculta tolera método ausente e respeita cancelamento e recusa de acesso", async t => {
+  const sim = await simularDepurador(t);
+  sim.vista.oculta = true;
+  sim.renderizar = () => { throw new Error("'Page.startScreencast' wasn't found"); };
+  assert.equal((await sim.capturar()).tentativas, 1);
+  assert.deepEqual(sim.eventos, ["anexar", "Page.startScreencast", "capturar"]);
+  sim.eventos.length = 0;
+  sim.renderizar = () => { throw new Error("Permission denied"); };
+  await assert.rejects(sim.capturar(), /1 tentativa.*Permission denied/);
+  assert.deepEqual(sim.eventos, ["Page.startScreencast", "soltar"]);
+  sim.eventos.length = 0;
+  sim.renderizar = () => sim.cancelada({ tabId: sim.vinculo.abaId });
+  await assert.rejects(sim.capturar(), /controle visual mudou/);
+  assert.deepEqual(sim.eventos, ["anexar", "Page.startScreencast"]);
+});
+
+test("a sessão é encerrada se o navegador não conseguir parar a renderização auxiliar", async t => {
+  const sim = await simularDepurador(t);
+  sim.vista.oculta = true;
+  sim.renderizar = metodo => {
+    if (metodo === "Page.stopScreencast") throw new Error("Falha ao parar");
+  };
+  await assert.rejects(sim.capturar(), /1 tentativa.*Falha ao parar/);
+  assert.deepEqual(sim.eventos, ["anexar", "Page.startScreencast", "capturar", "Page.stopScreencast", "soltar"]);
+  sim.eventos.length = 0;
+  sim.imagem = () => { throw new Error("Permission denied"); };
+  sim.renderizar = metodo => {
+    if (metodo === "Page.stopScreencast") return new Promise(() => {});
+  };
+  await assert.rejects(sim.capturar(), /1 tentativa.*Permission denied/);
+  assert.deepEqual(sim.eventos, ["anexar", "Page.startScreencast", "capturar", "Page.stopScreencast", "soltar"]);
+});
 
 test("timeout repete só a imagem na mesma sequência e ignora a resposta atrasada", async t => {
   const sim = await simularDepurador(t);

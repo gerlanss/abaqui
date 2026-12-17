@@ -7,6 +7,7 @@ import { comPrazo } from "./prazos.js";
 const validadeCaptura = 60000;
 const duracaoOciosa = 90000;
 const prazosDaImagem = [3000, 5000];
+const prazoRenderizacao = 1000;
 const prazoTotalCaptura = 9500;
 const sessoes = new Map();
 const encerramentos = new Map();
@@ -124,27 +125,57 @@ async function tamanhoDaImagem(dados) {
   return tamanho;
 }
 
-class ImagemIndisponivel extends Error {}
+class ImagemIndisponivel extends Error {
+  constructor(motivo, mensagem, opcoes) {
+    super(mensagem, opcoes);
+    this.motivo = motivo;
+  }
+}
 
-async function capturarSuperficie(atual, tempo) {
-  const limite = new ImagemIndisponivel("O navegador não entregou a imagem da aba a tempo.");
+async function iniciarRenderizacao(alvo) {
+  // Sem um consumidor de quadros o Chromium pode suspender o desenho da
+  // aba oculta. Mantenha-o ativo só durante o JPEG, sem ouvir o fluxo.
   try {
-    const resposta = await comPrazo(() => chrome.debugger.sendCommand(atual.alvo, "Page.captureScreenshot", {
-      format: "jpeg", quality: 82, optimizeForSpeed: true, fromSurface: true, captureBeyondViewport: false
-    }), tempo, limite);
-    if (!resposta?.data) throw new ImagemIndisponivel("O navegador devolveu uma imagem vazia.");
-    return resposta.data;
+    await comPrazo(() => chrome.debugger.sendCommand(alvo, "Page.startScreencast", {
+      maxWidth: 16, maxHeight: 16, everyNthFrame: 1_000_000
+    }), prazoRenderizacao, new ImagemIndisponivel("timeout", "O navegador demorou para iniciar a renderização."));
+    return true;
   } catch (erro) {
-    // Não repetir acesso negado, cancelamento ou falhas desconhecidas do depurador.
-    if (/unable to capture screenshot|failed to capture screenshot/i.test(erro.message)) {
-      throw new ImagemIndisponivel("O navegador não conseguiu capturar a imagem.", { cause: erro });
-    }
+    // Navegadores sem esse método ainda podem fornecer o JPEG diretamente.
+    if (/wasn't found|method not found|not supported/i.test(erro.message)) return false;
     throw erro;
   }
 }
 
+async function capturarSuperficie(atual, tempo, oculta) {
+  const limite = new ImagemIndisponivel("timeout", "O navegador não entregou a imagem da aba a tempo.");
+  const renderizando = oculta && await iniciarRenderizacao(atual.alvo);
+  let falhaImagem;
+  try {
+    conferirSessao(atual);
+    const resposta = await comPrazo(() => chrome.debugger.sendCommand(atual.alvo, "Page.captureScreenshot", {
+      format: "jpeg", quality: 82, optimizeForSpeed: true, fromSurface: true, captureBeyondViewport: false
+    }), tempo, limite);
+    if (!resposta?.data) throw new ImagemIndisponivel("imagemVazia", "O navegador devolveu uma imagem vazia.");
+    return resposta.data;
+  } catch (erro) {
+    // Não repetir acesso negado, cancelamento ou falhas desconhecidas do depurador.
+    falhaImagem = /unable to capture screenshot|failed to capture screenshot/i.test(erro.message)
+      ? new ImagemIndisponivel("erroNavegador", "O navegador não conseguiu capturar a imagem.", { cause: erro })
+      : erro;
+    throw falhaImagem;
+  } finally {
+    // Se a sessão terminou, o detach já encerra o fluxo. Não toque na próxima.
+    if (renderizando && sessoes.get(atual.alvo.tabId) === atual) {
+      // Uma demora na limpeza não pode transformar uma recusa em nova tentativa.
+      const erro = falhaImagem ?? new ImagemIndisponivel("timeout", "O navegador demorou para encerrar a renderização.");
+      await comPrazo(() => chrome.debugger.sendCommand(atual.alvo, "Page.stopScreencast"), prazoRenderizacao, erro);
+    }
+  }
+}
+
 async function obterQuadro(atual, vinculo, vista, tempo) {
-  const data = await capturarSuperficie(atual, tempo);
+  const data = await capturarSuperficie(atual, tempo, vista.oculta);
   conferirSessao(atual);
   const instante = Date.now();
   if (data.length > LIMITE_CAPTURA_BASE64) {
@@ -157,7 +188,8 @@ async function obterQuadro(atual, vinculo, vista, tempo) {
 }
 
 export async function capturarAba(vinculo, anterior, opcoes = {}) {
-  const ate = Math.min(opcoes.ate ?? Infinity, Date.now() + prazoTotalCaptura);
+  const inicio = Date.now();
+  const ate = Math.min(opcoes.ate ?? Infinity, inicio + prazoTotalCaptura);
   const esgotado = new Error("O prazo total da captura se esgotou.");
   if (Date.now() >= ate) throw esgotado;
   const { abaId } = vinculo;
@@ -170,7 +202,8 @@ export async function capturarAba(vinculo, anterior, opcoes = {}) {
   const pedido = { ...opcoes, ate, esgotado, tentativas: 0, referencia: anterior ? referencia : null };
   try {
     const executar = () => capturar(atual, vinculo, !existente, pedido);
-    return await comPrazo(() => usarVisao(atual, executar), ate - Date.now(), esgotado);
+    const quadro = await comPrazo(() => usarVisao(atual, executar), ate - Date.now(), esgotado);
+    return { ...quadro, duracaoMs: Date.now() - inicio };
   } catch (erro) {
     if ((erro === esgotado || pedido.tentativas > 0) && sessoes.get(abaId) === atual) {
       // A próxima abertura aguarda a limpeza, mesmo se o depurador ainda estiver ocupado.
@@ -217,7 +250,7 @@ async function capturar(atual, vinculo, iniciando, pedido) {
     throw new Error("A página mudou durante a sequência de capturas.");
   }
   if (iniciando) vista = await aguardarAreaInicial(atual, vinculo, vista);
-  let quadro;
+  let quadro, motivoNovaTentativa;
   for (const tempo of prazosDaImagem) {
     conferirPedido(atual, pedido);
     pedido.tentativas++;
@@ -226,6 +259,7 @@ async function capturar(atual, vinculo, iniciando, pedido) {
     } catch (erro) {
       conferirPedido(atual, pedido);
       if (!(erro instanceof ImagemIndisponivel) || pedido.tentativas === prazosDaImagem.length) throw erro;
+      motivoNovaTentativa = erro.motivo;
       const antes = await observarVista(vinculo, vista.documento);
       conferirPedido(atual, pedido);
       if (!mesmoDocumentoEZoom(vista, antes)) throw new Error("A página ou o zoom mudou. Capture a aba novamente.");
@@ -237,6 +271,7 @@ async function capturar(atual, vinculo, iniciando, pedido) {
     const rolou = mesmaArea(vista, quadro.depois) && !mesmaRolagem(vista, quadro.depois);
     if ((!redimensionou && !rolou) || pedido.tentativas === prazosDaImagem.length) break;
     // Uma correção de rolagem ou tamanho usa a mesma segunda tentativa.
+    motivoNovaTentativa = redimensionou ? "redimensionamento" : "rolagem";
     vista = redimensionou ? await aguardarAreaInicial(atual, vinculo, quadro.depois) : quadro.depois;
   }
   conferirVista(vista, quadro.depois);
@@ -248,6 +283,7 @@ async function capturar(atual, vinculo, iniciando, pedido) {
   const url = new URL(vista.url);
   return {
     aba: vinculo.abaId, captura: id, tentativas: pedido.tentativas,
+    ...(motivoNovaTentativa && { motivoNovaTentativa }),
     imagem: quadro.data, ...quadro.tamanho, url: url.origin + url.pathname,
     capturadaEm: new Date(quadro.instante).toISOString(), validaAte: new Date(ate).toISOString()
   };
@@ -277,11 +313,16 @@ async function clicar(atual, captura, vinculo, comando) {
     y: (comando.y + 0.5) * captura.vista.altura / captura.altura
   };
   await apontarNaPagina(vinculo, captura.vista.documento, ponto);
-  conferirVista(captura.vista, await observarVista(vinculo, captura.vista.documento));
+  const vista = await observarVista(vinculo, captura.vista.documento);
+  conferirVista(captura.vista, vista);
   conferirSessao(atual);
 
-  await chrome.debugger.sendCommand(atual.alvo, "Input.dispatchMouseEvent", { type: "mouseMoved", ...ponto });
-  conferirSessao(atual);
+  // Na aba oculta, aguardar o movimento pode consumir o prazo do clique.
+  // Os eventos de pressionar e soltar já levam as coordenadas verificadas.
+  if (!vista.oculta) {
+    await chrome.debugger.sendCommand(atual.alvo, "Input.dispatchMouseEvent", { type: "mouseMoved", ...ponto });
+    conferirSessao(atual);
+  }
   if (captura.ate <= Date.now()) throw new Error("A captura venceu. Capture essa aba novamente antes de clicar.");
   await chrome.debugger.sendCommand(atual.alvo, "Input.dispatchMouseEvent", {
     type: "mousePressed", ...ponto, button: "left", buttons: 1, clickCount: 1

@@ -447,7 +447,7 @@ export async function interagirPagina(comando) {
   if (comando.tipo === "vista") {
     return {
       url: location.href, largura: innerWidth, altura: innerHeight, x: scrollX, y: scrollY,
-      pixelsPorUnidade: devicePixelRatio, escala: visualViewport?.scale ?? 1
+      pixelsPorUnidade: devicePixelRatio, escala: visualViewport?.scale ?? 1, oculta: document.hidden
     };
   }
 

@@ -1,16 +1,17 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 
-// O primeiro pedido de imagem não responde. A segunda tentativa usa o navegador
+// O primeiro pedido de imagem falha. A segunda tentativa usa o navegador
 // de verdade. As capturas seguintes falham imediatamente, inclusive na repetição.
-async function simularFalhas(worker, aba) {
-  return worker.evaluateHandle(id => {
+async function simularFalhas(worker, aba, verificar, { expirar = true } = {}) {
+  const falhas = await worker.evaluateHandle(({ id, expirar }) => {
     const enviar = chrome.debugger.sendCommand;
     let pedidos = 0;
     chrome.debugger.sendCommand = function (alvo, metodo, dados) {
       if (alvo.tabId === id && metodo === "Page.captureScreenshot") {
         pedidos++;
-        if (pedidos === 1) return new Promise(() => {});
-        if (pedidos > 2) return Promise.reject(new Error("Unable to capture screenshot"));
+        if (pedidos === 1 && expirar) return new Promise(() => {});
+        if (pedidos !== 2) return Promise.reject(new Error("Unable to capture screenshot"));
       }
       return enviar.call(this, alvo, metodo, dados);
     };
@@ -18,7 +19,13 @@ async function simularFalhas(worker, aba) {
       get pedidos() { return pedidos; },
       restaurar() { chrome.debugger.sendCommand = enviar; }
     };
-  }, aba);
+  }, { id: aba, expirar });
+  try {
+    return await verificar(() => falhas.evaluate(simulacao => simulacao.pedidos));
+  } finally {
+    await falhas.evaluate(simulacao => simulacao.restaurar());
+    await falhas.dispose();
+  }
 }
 
 function conferirPagina(resultado, estavel = true) {
@@ -26,6 +33,46 @@ function conferirPagina(resultado, estavel = true) {
   assert.equal(resultado.pagina.carregada, true);
   assert.equal(resultado.pagina.estavel, estavel);
   assert(Number.isFinite(resultado.pagina.esperaMs) && resultado.pagina.esperaMs >= 0);
+}
+
+async function testarCliqueComCaptura({ pagina, worker, aba, chamar, naAbaCLI, ativa, frente }) {
+  const caixa = pagina.locator("#revisado");
+  const anterior = await chamar("capturar", { aba });
+  const { x, y } = await caixa.evaluate((elemento, { largura, altura }) => {
+    const r = elemento.getBoundingClientRect();
+    return {
+      x: Math.floor((r.x + r.width / 2) * largura / innerWidth),
+      y: Math.floor((r.y + r.height / 2) * altura / innerHeight)
+    };
+  }, { largura: anterior.largura, altura: anterior.altura });
+
+  // Só a nova imagem pode ser repetida. O clique consome a captura original.
+  const clique = await simularFalhas(worker, aba, async pedidos => {
+    const resposta = await naAbaCLI("clicar-ponto", "--captura", anterior.captura,
+      "--x", String(x), "--y", String(y), "--ler", "--formulario", "--capturar");
+    assert(resposta.executada && resposta.leitura);
+    assert.equal(resposta.controles.find(item => item.rotulo === "Revisado").marcado, true);
+    assert.equal(await caixa.getAttribute("data-cliques"), "1");
+    assert.equal(resposta.erroCaptura, undefined);
+    assert.equal(await pedidos(), 2);
+    return resposta;
+  }, { expirar: false });
+  assert.equal(clique.quadro.tentativas, 2);
+  assert.equal(clique.quadro.motivoNovaTentativa, "erroNavegador");
+  assert(Number.isFinite(clique.quadro.duracaoMs) && clique.quadro.duracaoMs >= 0);
+  assert(clique.quadro.captura && clique.quadro.captura !== anterior.captura);
+  const jpeg = await readFile(clique.quadro.arquivo);
+  assert.deepEqual([...jpeg.subarray(0, 3)], [0xff, 0xd8, 0xff]);
+  assert.equal(await ativa(), frente);
+
+  await assert.rejects(chamar("clicar-ponto", { aba, captura: anterior.captura, x, y }), /Capture essa aba novamente/i);
+  await assert.rejects(chamar("capturar", { aba, captura: anterior.captura }), /sequência.*interrompida/i);
+  const seguinte = await chamar("capturar", { aba, captura: clique.quadro.captura });
+  assert.notEqual(seguinte.captura, clique.quadro.captura);
+  assert.match(seguinte.imagem, /^\/9j\//);
+  assert.equal(await caixa.getAttribute("data-cliques"), "1");
+  assert(await caixa.isChecked());
+  assert.equal(await ativa(), frente);
 }
 
 async function testarCampos(pagina, aba, chamar, lerCLI) {
@@ -123,7 +170,10 @@ export async function testarEstabilidade({ nome, contexto, origem, url, executar
       <label>Sua oferta<input type="tel" id="oferta" value="90,00"></label>
       <label>Total<input type="tel" id="total" value="100,00" readonly></label>
       <button type="button">Conferir</button><output>0</output>
+      <label>Revisado<input id="revisado" type="checkbox" data-cliques="0"></label>
       <script>
+        const caixa = document.querySelector("#revisado");
+        caixa.onclick = () => { caixa.dataset.cliques = String(Number(caixa.dataset.cliques) + 1); };
         window.addEventListener("load", () => {
           setTimeout(() => { document.querySelector("#estado").textContent = "Lista atualizada"; }, 200);
         });
@@ -166,12 +216,12 @@ export async function testarEstabilidade({ nome, contexto, origem, url, executar
   assert.equal(controle(edicao, "Total").somenteLeitura, true);
   assert.equal(await pagina.locator("#total").getAttribute("value"), "100,00");
 
-  const falhas = await simularFalhas(worker, aba);
-  try {
+  await simularFalhas(worker, aba, async pedidos => {
     const quadro = await chamar("capturar", { aba });
     conferirPagina(quadro);
     assert.equal(quadro.tentativas, 2);
-    assert.equal(await falhas.evaluate(simulacao => simulacao.pedidos), 2);
+    assert.equal(quadro.motivoNovaTentativa, "timeout");
+    assert.equal(await pedidos(), 2);
     assert.match(quadro.imagem, /^\/9j\//);
     assert.equal(await ativa(), frente);
 
@@ -180,16 +230,15 @@ export async function testarEstabilidade({ nome, contexto, origem, url, executar
     });
     assert(clique.executada && clique.leitura && !clique.quadro);
     assert.match(clique.erroCaptura, /2 tentativas/);
-    assert.equal(await falhas.evaluate(simulacao => simulacao.pedidos), 4);
+    assert.equal(await pedidos(), 4);
     assert.equal(await pagina.locator("output").innerText(), "1");
     assert.equal(await ativa(), frente);
-  } finally {
-    await falhas.evaluate(simulacao => simulacao.restaurar());
-    await falhas.dispose();
-  }
+  });
 
-  const lerCLI = (...args) => executarCLI("ler", "--aba", String(aba), "--conversa", conversa,
+  const naAbaCLI = (operacao, ...args) => executarCLI(operacao, "--aba", String(aba), "--conversa", conversa,
     "--navegador", nome, ...args);
+  await testarCliqueComCaptura({ pagina, worker, aba, chamar, naAbaCLI, ativa, frente });
+  const lerCLI = (...args) => naAbaCLI("ler", ...args);
   const explicita = await lerCLI("--estavel-ms", "600");
   conferirPagina(explicita);
   assert(explicita.pagina.esperaMs >= 600);

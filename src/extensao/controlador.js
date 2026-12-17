@@ -310,7 +310,9 @@ async function complementar(resultado, comando, origem, urlAnterior) {
   }
   if (capturaDireta || comando.capturar) {
     try {
-      const quadro = await capturarAba(vinculo, comando.captura, {
+      // Só capturar encadeia quadros. Em clicar-ponto, o clique já consumiu o ID.
+      const anterior = capturaDireta ? comando.captura : undefined;
+      const quadro = await capturarAba(vinculo, anterior, {
         documento: verificacao.documento, url: verificacao.url, ate: comando.ate
       });
       if (capturaDireta) Object.assign(resultado, quadro);

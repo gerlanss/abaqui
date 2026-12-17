@@ -6,7 +6,7 @@
 
 **[☕ Support on Ko-fi](https://ko-fi.com/otimitare)**
 
-![Version](https://img.shields.io/badge/version-0.10.0-blue)
+![Version](https://img.shields.io/badge/version-0.10.1-blue)
 ![Node.js](https://img.shields.io/badge/node-%3E%3D22-green)
 ![Platform](https://img.shields.io/badge/platform-Windows-blue)
 
@@ -180,12 +180,16 @@ Use `capturar` to see a chart, canvas or other visual control, including in a ba
 ```powershell
 node src/agente/cli.js capturar --aba ID --navegador edge
 node src/agente/cli.js capturar --aba ID --quadros 5 --intervalo 1000 --navegador edge
-node src/agente/cli.js clicar-ponto --aba ID --captura UUID --x 640 --y 380 --navegador edge
+node src/agente/cli.js clicar-ponto --aba ID --captura UUID --x 640 --y 380 --ler --formulario --capturar --navegador edge
 ```
 
-If the browser times out or returns an empty image, Abaqui can retry the screenshot once on the same tab and document. It checks the URL and zoom again. The image reports `tentativas` (1 or 2). A retry never repeats the click or form edit. If a combined command returns `executada: true` and `erroCaptura`, inspect the result with `ler` or request a new image separately.
+The last command clicks once, reads the form and captures the result. The click consumes the original ID. Use the new `quadro.captura` and the coordinates from `quadro.arquivo` for the next point click. If you only need field values, omit `--capturar`.
 
-For a point click, use the latest capture ID and coordinates in JPEG pixels, measured from the top-left corner. A capture lasts up to 60 seconds (`validaAte`). Abaqui tolerates scroll drift below one CSS pixel. Capture again after a click, navigation, scrolling or a viewport change. The browser may show a debugger notice during visual control.
+For a hidden tab, Abaqui uses `Page.startScreencast` to keep the tab rendering while it requests a JPEG. It stops the stream after the request, without activating the tab or collecting video frames. Only the requested JPEG goes to the local client. Point clicks on hidden tabs send the press and release directly at the verified coordinates. If a control requires hovering first, use a visible tab.
+
+Each image reports `duracaoMs` for the capture itself, separate from `pagina.esperaMs` for page readiness. If `tentativas` is 2, `motivoNovaTentativa` explains why Abaqui retried (`timeout`, `imagemVazia`, `erroNavegador`, `rolagem` or `redimensionamento`). Abaqui checks the document, URL and zoom and retries only the image. If you get `executada: true` and `erroCaptura`, inspect the result with `ler` or request a fresh image separately. Do not repeat the action.
+
+For a point click, use the latest capture ID and coordinates in JPEG pixels, measured from the top-left corner. A capture lasts up to 60 seconds (`validaAte`). Abaqui tolerates scroll drift below one CSS pixel. Capture again after navigation, scrolling or a viewport change. The browser may show a debugger notice during visual control.
 
 ## Close a tab or return control
 
@@ -221,9 +225,12 @@ The CLI connects through a local Windows pipe. The extension connects to the bri
 npm install --prefix .abaqui/ferramentas --cache .abaqui/cache-npm --no-audit --no-fund playwright
 node testes/controlador-navegador.js
 node testes/controlador-navegador.js --todos
+node testes/aba-oculta.js --todos
 ```
 
 `--todos` uses the installed copies of Edge, Chrome and Brave with the same test bridge. In each browser the suite simulates four conversations sharing eight tabs, checks concurrent reads, clicks and typing, then tests competing claims and stale panel actions. It also covers recovery after reload, delayed form calculations, field selection, unstable pages and screenshot timeouts after a single click.
+
+`aba-oculta.js` runs Chrome by default, or all three browsers with `--todos`, in isolated profiles without Playwright focus emulation. It checks the pixels of five consecutive screenshots and a sixth taken after a point click. Each must succeed on the first attempt while the tab stays hidden. The test also checks that the browser emits no extra video frames.
 
 ## License
 
