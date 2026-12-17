@@ -9,7 +9,7 @@ import { WebSocket, WebSocketServer } from "ws";
 import { HOST_LOCAL, LIMITE_RESPOSTA } from "../extensao/limites.js";
 import {
   ARQUIVO_IDENTIDADE, CAMINHO_CONTROLE, LIMITE_BYTES_RESULTADOS, LIMITE_RESULTADOS,
-  NAVEGADORES, VALIDADE_RESULTADO, identificadorValido, rotuloConversa, validarComando
+  NAVEGADORES, VALIDADE_RESULTADO, exigeObservacaoAtualizada, identificadorValido, rotuloConversa, validarComando
 } from "../extensao/protocolo-controle.js";
 
 const raiz = fileURLToPath(new URL("../../", import.meta.url)).toLowerCase();
@@ -120,7 +120,10 @@ export function criarControle({
       if (nomes.size > 1) throw new Error("Há mais de um navegador conectado. Escolha o destino com --navegador.");
       throw new Error("Há mais de um perfil deste navegador conectado. Deixe aberto o perfil que deseja usar.");
     }
-    const [socket, { nome, sessao, multichat }] = destinos[0];
+    const [socket, { nome, sessao, multichat, estabilidade }] = destinos[0];
+    if (exigeObservacaoAtualizada(comando) && !estabilidade) {
+      throw new Error("O navegador não reconhece as opções de leitura. Atualize o Abaqui e recarregue a extensão.");
+    }
     if (comando.conversa && !multichat) {
       throw new Error("A extensão conectada não distingue conversas. Atualize o Abaqui e recarregue a extensão no navegador.");
     }
@@ -179,7 +182,10 @@ export function criarControle({
       socket.close(1008, "Identidade local inválida");
       return;
     }
-    navegadoresAtivos.set(socket, { nome: mensagem.navegador, sessao: mensagem.sessao, multichat: mensagem.multichat === true });
+    navegadoresAtivos.set(socket, {
+      nome: mensagem.navegador, sessao: mensagem.sessao,
+      multichat: mensagem.multichat === true, estabilidade: mensagem.estabilidade === true
+    });
     socket.send(JSON.stringify({ tipo: "conectado", recuperacao: mensagem.sessao ? true : undefined }));
   }
 
@@ -231,7 +237,7 @@ export function criarControle({
           resolve();
         });
       });
-      await writeFile(identidade, JSON.stringify({ chave, multichat: true }), { mode: 0o600 });
+      await writeFile(identidade, JSON.stringify({ chave, multichat: true, estabilidade: true }), { mode: 0o600 });
     },
     async encerrar() {
       clearInterval(limpeza);

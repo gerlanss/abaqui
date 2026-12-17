@@ -2,10 +2,12 @@
 // Descrição: Captura a área visível e aciona pontos de uma captura recente.
 import { observarVista, apontarNaPagina } from "./aba.js";
 import { LIMITE_CAPTURA_BASE64 } from "./limites.js";
+import { comPrazo } from "./prazos.js";
 
 const validadeCaptura = 60000;
 const duracaoOciosa = 90000;
-const prazoDaImagem = 6000;
+const prazosDaImagem = [3000, 5000];
+const prazoTotalCaptura = 9500;
 const sessoes = new Map();
 const encerramentos = new Map();
 
@@ -122,31 +124,30 @@ async function tamanhoDaImagem(dados) {
   return tamanho;
 }
 
-async function capturarSuperficie(atual) {
-  conferirSessao(atual);
-  let timer;
-  const prazo = new Promise((_, rejeitar) => {
-    timer = setTimeout(() => rejeitar(new Error("O navegador não entregou a imagem da aba a tempo.")), prazoDaImagem);
-  });
+class ImagemIndisponivel extends Error {}
+
+async function capturarSuperficie(atual, tempo) {
+  const limite = new ImagemIndisponivel("O navegador não entregou a imagem da aba a tempo.");
   try {
-    return await Promise.race([
-      chrome.debugger.sendCommand(atual.alvo, "Page.captureScreenshot", {
-        format: "jpeg", quality: 82, fromSurface: true, captureBeyondViewport: false
-      }),
-      prazo
-    ]);
+    const resposta = await comPrazo(() => chrome.debugger.sendCommand(atual.alvo, "Page.captureScreenshot", {
+      format: "jpeg", quality: 82, optimizeForSpeed: true, fromSurface: true, captureBeyondViewport: false
+    }), tempo, limite);
+    if (!resposta?.data) throw new ImagemIndisponivel("O navegador devolveu uma imagem vazia.");
+    return resposta.data;
   } catch (erro) {
-    if (sessoes.get(atual.alvo.tabId) === atual) await encerrarVisao(atual.alvo.tabId);
+    // Não repetir acesso negado, cancelamento ou falhas desconhecidas do depurador.
+    if (/unable to capture screenshot|failed to capture screenshot/i.test(erro.message)) {
+      throw new ImagemIndisponivel("O navegador não conseguiu capturar a imagem.", { cause: erro });
+    }
     throw erro;
-  } finally {
-    clearTimeout(timer);
   }
 }
 
-async function obterQuadro(atual, vinculo, vista) {
-  const { data } = await capturarSuperficie(atual);
+async function obterQuadro(atual, vinculo, vista, tempo) {
+  const data = await capturarSuperficie(atual, tempo);
+  conferirSessao(atual);
   const instante = Date.now();
-  if (!data || data.length > LIMITE_CAPTURA_BASE64) {
+  if (data.length > LIMITE_CAPTURA_BASE64) {
     throw new Error("A captura ficou indisponível ou excedeu o tamanho aceito.");
   }
   const tamanho = await tamanhoDaImagem(data);
@@ -155,7 +156,10 @@ async function obterQuadro(atual, vinculo, vista) {
   return { data, instante, tamanho, depois };
 }
 
-export async function capturarAba(vinculo, anterior) {
+export async function capturarAba(vinculo, anterior, opcoes = {}) {
+  const ate = Math.min(opcoes.ate ?? Infinity, Date.now() + prazoTotalCaptura);
+  const esgotado = new Error("O prazo total da captura se esgotou.");
+  if (Date.now() >= ate) throw esgotado;
   const { abaId } = vinculo;
   const existente = sessoes.get(abaId);
   const referencia = existente?.captura;
@@ -163,33 +167,88 @@ export async function capturarAba(vinculo, anterior) {
     throw new Error("A sequência de capturas foi interrompida. Confira a aba antes de iniciar outra.");
   }
   const atual = existente ?? abrirVisao(abaId);
-  return usarVisao(atual, () => capturar(atual, vinculo, !existente, anterior ? referencia : null));
+  const pedido = { ...opcoes, ate, esgotado, tentativas: 0, referencia: anterior ? referencia : null };
+  try {
+    const executar = () => capturar(atual, vinculo, !existente, pedido);
+    return await comPrazo(() => usarVisao(atual, executar), ate - Date.now(), esgotado);
+  } catch (erro) {
+    if ((erro === esgotado || pedido.tentativas > 0) && sessoes.get(abaId) === atual) {
+      // A próxima abertura aguarda a limpeza, mesmo se o depurador ainda estiver ocupado.
+      void encerrarVisao(abaId);
+    }
+    if (!pedido.tentativas) throw erro;
+    const vezes = pedido.tentativas === 1 ? "1 tentativa" : pedido.tentativas + " tentativas";
+    throw new Error("Falha na captura após " + vezes + ". " + erro.message, { cause: erro });
+  }
 }
 
-async function capturar(atual, vinculo, iniciando, referencia) {
+function conferirPedido(atual, pedido) {
+  conferirSessao(atual);
+  if (Date.now() >= pedido.ate) throw pedido.esgotado;
+  if (pedido.referencia && pedido.referencia.ate <= Date.now()) {
+    throw new Error("A referência da sequência de capturas venceu.");
+  }
+}
+
+async function reanexar(atual, pedido) {
+  // O comando antigo pode continuar pendente no Chrome. Reinicie apenas o
+  // depurador desta aba, mantendo a reserva, a exclusão mútua e os cancelamentos.
+  atual.anexada = Promise.resolve().then(async () => {
+    await chrome.debugger.detach(atual.alvo);
+    conferirPedido(atual, pedido);
+    return chrome.debugger.attach(atual.alvo, "1.3");
+  });
+  try {
+    await atual.anexada;
+  } catch (erro) {
+    if (sessoes.get(atual.alvo.tabId) === atual) descartar(atual.alvo.tabId);
+    throw erro;
+  }
+}
+
+async function capturar(atual, vinculo, iniciando, pedido) {
   atual.captura = null;
-  let vista = await observarVista(vinculo, referencia?.vista.documento);
-  if (referencia && vista.url !== referencia.vista.url) {
+  const { referencia } = pedido;
+  let vista = await observarVista(vinculo, pedido.documento ?? referencia?.vista.documento);
+  if ((pedido.documento && vista.documento !== pedido.documento) || (pedido.url && vista.url !== pedido.url)) {
+    throw new Error("A página mudou desde a verificação. Confira a aba antes de capturar.");
+  }
+  if (referencia && (vista.documento !== referencia.vista.documento || vista.url !== referencia.vista.url)) {
     throw new Error("A página mudou durante a sequência de capturas.");
   }
   if (iniciando) vista = await aguardarAreaInicial(atual, vinculo, vista);
-  let quadro = await obterQuadro(atual, vinculo, vista);
-  const redimensionou = iniciando && mesmoDocumentoEZoom(vista, quadro.depois) && !mesmaArea(vista, quadro.depois);
-  const rolou = mesmaArea(vista, quadro.depois) && !mesmaRolagem(vista, quadro.depois);
-  if (redimensionou || rolou) {
-    // Descarte o quadro inconsistente e faça no máximo uma nova captura.
+  let quadro;
+  for (const tempo of prazosDaImagem) {
+    conferirPedido(atual, pedido);
+    pedido.tentativas++;
+    try {
+      quadro = await obterQuadro(atual, vinculo, vista, tempo);
+    } catch (erro) {
+      conferirPedido(atual, pedido);
+      if (!(erro instanceof ImagemIndisponivel) || pedido.tentativas === prazosDaImagem.length) throw erro;
+      const antes = await observarVista(vinculo, vista.documento);
+      conferirPedido(atual, pedido);
+      if (!mesmoDocumentoEZoom(vista, antes)) throw new Error("A página ou o zoom mudou. Capture a aba novamente.");
+      await reanexar(atual, pedido);
+      vista = await aguardarAreaInicial(atual, vinculo, vista);
+      continue;
+    }
+    const redimensionou = iniciando && mesmoDocumentoEZoom(vista, quadro.depois) && !mesmaArea(vista, quadro.depois);
+    const rolou = mesmaArea(vista, quadro.depois) && !mesmaRolagem(vista, quadro.depois);
+    if ((!redimensionou && !rolou) || pedido.tentativas === prazosDaImagem.length) break;
+    // Uma correção de rolagem ou tamanho usa a mesma segunda tentativa.
     vista = redimensionou ? await aguardarAreaInicial(atual, vinculo, quadro.depois) : quadro.depois;
-    quadro = await obterQuadro(atual, vinculo, vista);
   }
   conferirVista(vista, quadro.depois);
-  conferirSessao(atual);
+  conferirPedido(atual, pedido);
 
   const id = crypto.randomUUID();
   const ate = quadro.instante + validadeCaptura;
   atual.captura = { id, vista, ...quadro.tamanho, ate };
   const url = new URL(vista.url);
   return {
-    aba: vinculo.abaId, captura: id, imagem: quadro.data, ...quadro.tamanho, url: url.origin + url.pathname,
+    aba: vinculo.abaId, captura: id, tentativas: pedido.tentativas,
+    imagem: quadro.data, ...quadro.tamanho, url: url.origin + url.pathname,
     capturadaEm: new Date(quadro.instante).toISOString(), validaAte: new Date(ate).toISOString()
   };
 }

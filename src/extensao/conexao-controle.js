@@ -91,7 +91,7 @@ async function cumprir(socket, chave, mensagem, recuperar) {
   }
   try {
     conferirPrazo();
-    resposta = { resultado: await executarComando(mensagem.comando, { conferirPrazo }) };
+    resposta = { resultado: await executarComando(mensagem.comando, { conferirPrazo, ate: mensagem.ate }) };
   } catch (erro) {
     resposta = { erro: String(erro?.message ?? erro).slice(0, 280) };
   }
@@ -115,7 +115,7 @@ async function conectar() {
     let recuperar = false;
     socket.addEventListener("open", () => {
       atraso = 2400;
-      socket.send(JSON.stringify({ tipo: "inicio", chave, navegador, sessao, multichat: true }));
+      socket.send(JSON.stringify({ tipo: "inicio", chave, navegador, sessao, multichat: true, estabilidade: true }));
       pulso = setInterval(() => {
         if (socket.readyState === WebSocket.OPEN) socket.send('{"tipo":"pulso"}');
       }, 18000);

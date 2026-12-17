@@ -6,7 +6,7 @@
 
 **[☕ Support on Ko-fi](https://ko-fi.com/otimitare)**
 
-![Version](https://img.shields.io/badge/version-0.9.0-blue)
+![Version](https://img.shields.io/badge/version-0.10.0-blue)
 ![Node.js](https://img.shields.io/badge/node-%3E%3D22-green)
 ![Platform](https://img.shields.io/badge/platform-Windows-blue)
 
@@ -32,7 +32,7 @@ npm start
 2. Enable **Developer mode**, choose **Load unpacked** and select `src/extensao` from this repository.
 3. Open the side panel from the Abaqui toolbar icon and check **Conexão local**. Try the fictional orders report at `http://127.0.0.1:17661/demo`.
 
-Run `npm run instalar` again after updating the checkout. Stop the previous bridge with **Ctrl+C**, run `npm start` and use **Reload** on each extension card. Identified chats require both the bridge and extension to support conversations.
+To update, finish any active tasks, stop the previous bridge with **Ctrl+C** and update the checkout. Run `npm run instalar`, then `npm start` and use **Reload** on each extension card. The CLI rejects field filters and custom stability settings if the bridge or extension is too old to honor them.
 
 ## Use with an assistant
 
@@ -89,6 +89,33 @@ Each response includes up to 36 controls and, when requested, up to 4,500 charac
 ```powershell
 node src/agente/cli.js ler --aba ID --continuar UUID --navegador edge
 ```
+
+## Check that the page is ready
+
+Before a reading or screenshot, Abaqui checks the main document, pending navigation, changes to the page and visible `aria-busy` indicators. It waits up to five seconds for loading, then observes the page for a short, bounded interval. Check `pagina` in the response.
+
+| Field | Meaning |
+| --- | --- |
+| `carregada` | The browser reported a complete document with no pending navigation. |
+| `estavel` | The observed page stopped changing for the requested interval. If false, check `aviso` and read again before relying on the result. |
+| `formularioEstavel` | The sampled form values settled. Included when requesting field values. |
+| `esperaMs` | Time spent checking the page in milliseconds, before the reading or screenshot. |
+
+For slow updates, add `--estavel-ms 1200` to a reading, capture or action that requests either. This sets a minimum quiet interval of 200 to 3,000 ms. The page can still change later. Check that the expected content is present, since a sign-in page or a verification screen can also be stable.
+
+## Read just the fields you need
+
+Use `--listar-campos` to discover field labels without their values. Repeat `--campo` to read selected fields directly, including read-only totals. No screenshot is needed.
+
+```powershell
+node src/agente/cli.js ler --aba ID --listar-campos --navegador chrome
+node src/agente/cli.js ler --aba ID --campo "Sua oferta" --campo "Total" --campo "Prazo" --navegador chrome
+node src/agente/cli.js preencher --aba ID --leitura UUID --controle N --texto "123,45" --ler --campo "Sua oferta" --campo "Total" --estavel-ms 1200 --navegador chrome
+```
+
+Use the labels returned by the page. Matching ignores case, accents and extra spaces, and uses the entire label. Asking for “Total” excludes “Total líquido”. The extension filters the main document before applying the 36-control limit. Multiple fields can share a label, so verify the control ID before editing. Use `--continuar UUID` alone to preserve the filter, and check `camposAusentes` on the last page. A missing field is different from an empty one.
+
+Field queries exclude page text and images. Request `--conteudo` or a screenshot separately if needed. When a site recalculates totals, Abaqui compares the selected values across samples, even if the site changes an input's value without emitting an event. A stable result does not validate the amount or the site's fees. Check the offer, final total and deadline against the intended terms before submitting.
 
 ## Fill and check forms
 
@@ -156,6 +183,8 @@ node src/agente/cli.js capturar --aba ID --quadros 5 --intervalo 1000 --navegado
 node src/agente/cli.js clicar-ponto --aba ID --captura UUID --x 640 --y 380 --navegador edge
 ```
 
+If the browser times out or returns an empty image, Abaqui can retry the screenshot once on the same tab and document. It checks the URL and zoom again. The image reports `tentativas` (1 or 2). A retry never repeats the click or form edit. If a combined command returns `executada: true` and `erroCaptura`, inspect the result with `ler` or request a new image separately.
+
 For a point click, use the latest capture ID and coordinates in JPEG pixels, measured from the top-left corner. A capture lasts up to 60 seconds (`validaAte`). Abaqui tolerates scroll drift below one CSS pixel. Capture again after a click, navigation, scrolling or a viewport change. The browser may show a debugger notice during visual control.
 
 ## Close a tab or return control
@@ -194,7 +223,7 @@ node testes/controlador-navegador.js
 node testes/controlador-navegador.js --todos
 ```
 
-`--todos` uses the installed copies of Edge, Chrome and Brave with the same test bridge. In each browser the suite simulates four conversations sharing eight tabs, checks concurrent reads, clicks and typing, then tests competing claims and stale panel actions. It also verifies reservation recovery after an extension reload.
+`--todos` uses the installed copies of Edge, Chrome and Brave with the same test bridge. In each browser the suite simulates four conversations sharing eight tabs, checks concurrent reads, clicks and typing, then tests competing claims and stale panel actions. It also covers recovery after reload, delayed form calculations, field selection, unstable pages and screenshot timeouts after a single click.
 
 ## License
 

@@ -29,6 +29,8 @@ Uma única instância atende Edge, Chrome e Brave. Em cada navegador desejado, a
 
 ## Ler e interagir
 
+Comece pela leitura que responda à pergunta. Para consultar preço, prazo ou total, leia os campos diretamente. Reserve a captura para gráficos, controles visuais ou informações que a leitura não alcançar.
+
 Use `ler --aba ID --conteudo` para ler o texto visível. A resposta inclui `leitura` e os controles numerados, entre eles abas e botões ARIA e campos editáveis. Se houver `continuar`, use `ler --aba ID --continuar UUID` para buscar a próxima parte. A continuação preserva `--conteudo` e `--formulario`. Use a referência e o ID do controle da resposta mais recente da mesma aba.
 
 ```powershell
@@ -40,8 +42,22 @@ node src/agente/cli.js clicar --aba ID --leitura UUID --controle N --navegador e
 
 Para resumir matérias, abra as páginas pedidas, verifique o endereço final e leia o corpo antes de resumir. Linke as páginas que efetivamente leu.
 
+## Conferir se a página está pronta
+
+- Confira `pagina.carregada`, `pagina.estavel` e a presença do conteúdo esperado. Uma tela de login ou verificação também pode estar estável. Se o site exigir intervenção humana, preserve a aba e avise o usuário.
+- Se `estavel` for falso, confira `pagina.aviso` e faça outra leitura. Para uma página lenta, use `--estavel-ms 1200` para pedir um intervalo maior sem mudanças, entre 200 e 3000 ms. `pagina.esperaMs` registra o tempo de observação. O site ainda pode mudar depois.
+
 ## Preencher e conferir formulários
 
+- Descubra os rótulos com `ler --aba ID --listar-campos`, sem trazer valores. Use `ler --aba ID --campo "Sua oferta" --campo "Total" --campo "Prazo"` com os nomes reais da tela. A comparação usa o rótulo inteiro e ignora acentos, maiúsculas e espaços extras. Confira o ID quando o rótulo se repetir.
+- A filtragem ocorre na extensão antes da paginação. Use `--continuar UUID` sem repetir o filtro e confira `camposAusentes` na última parte. Se um rótulo faltar, confira a lista novamente. Um campo ausente não vale zero. Faça consultas de texto ou imagem separadamente.
+- Ao editar, peça os campos relacionados na mesma ação. Exemplo para rótulos já confirmados no site.
+
+```powershell
+node src/agente/cli.js preencher --aba ID --leitura UUID --controle N --texto "123,45" --ler --campo "Sua oferta" --campo "Total" --estavel-ms 1200 --navegador chrome
+```
+
+- Confira `pagina.formularioEstavel`, os valores retornados e o prazo. Uma oferta e um total podem diferir por taxas. Se ainda houver divergência, releia apenas os campos e entenda o cálculo antes de enviar. A estabilidade não garante que o valor esteja correto.
 - Use `ler --aba ID --formulario` apenas quando precisar dos valores, opções selecionadas, marcações ou estados dos campos. A resposta pode incluir dados privados.
 - Use `preencher` para substituir o valor inteiro. Em campos nativos, a edição termina ao sair do campo, permitindo que a página recalcule totais. Entradas `number` aceitam `1234,56`. Para campos com máscara, inclusive `tel`, respeite o formato exibido pelo site.
 - Para digitar após um clique visual, acrescente `--ler --formulario` ao clique e confira `emFoco` quando disponível. Use `digitar --aba ID --texto TEXTO` para inserir no cursor ou substituir a seleção. Em `number`, o valor inteiro é substituído.
@@ -49,6 +65,7 @@ Para resumir matérias, abra as páginas pedidas, verifique o endereço final e 
 
 ## Rolar ou usar a imagem da aba
 
+- Em falhas transitórias o Abaqui pode repetir só a captura uma vez. Confira `tentativas` na imagem ou `quadro.tentativas` na ação combinada. Se `executada` for verdadeiro e aparecer `erroCaptura` ou `erroLeitura`, confira a aba sem repetir a ação. Isso é especialmente importante após um envio.
 - `rolar --aba ID --pixels N` move a janela. Para um painel interno, consulte `paineis --aba ID` e passe o valor de `lista` e o `id` escolhido em `rolar --aba ID --paineis UUID --painel N --pixels N`.
 - Use `capturar --aba ID` para ver a área visível da aba, inclusive em segundo plano. A CLI retorna o arquivo de imagem, suas dimensões e o identificador da captura. Para clicar em um ponto, use `clicar-ponto --aba ID --captura UUID --x X --y Y` com as coordenadas em pixels da própria imagem. Gere outra captura após uma interação ou mudança da área visível.
 
@@ -69,4 +86,4 @@ Em todos os comandos, informe o navegador escolhido, por exemplo `node src/agent
 
 ## Restabelecer a conexão
 
-Se a ponte ou a extensão ainda não distinguir conversas, preserve a identidade do chat. A v0.9.0 exige reiniciar a ponte atualizada com `npm start` e recarregar a extensão em cada navegador. Coordene a interrupção com o usuário se houver outras tarefas em andamento. Após a recarga, as abas auxiliares confirmadas podem aparecer como **Pausada**. Confirme os IDs e faça uma nova leitura ou captura para retomar. Consulte o README para a instalação e `node src/agente/cli.js --ajuda` para os argumentos.
+Se a ponte ou a extensão não reconhecer as opções da v0.10.0, preserve a identidade do chat e os filtros pedidos. Coordene a interrupção com o usuário se houver outras tarefas em andamento. Reinicie a ponte atualizada com `npm start` e recarregue a extensão em cada navegador. Após a recarga, as abas auxiliares confirmadas podem aparecer como **Pausada**. Confirme os IDs e faça uma nova leitura ou captura para retomar. Consulte o README para a instalação e `node src/agente/cli.js --ajuda` para os argumentos.

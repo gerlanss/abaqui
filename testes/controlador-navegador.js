@@ -11,6 +11,7 @@ import { criarControle } from "../src/agente/controle.js";
 import { rodarControle } from "../src/agente/cli.js";
 import { criarServidor, escutarLocal, origemExtensao } from "../src/agente/ponte.js";
 import { ARQUIVO_IDENTIDADE } from "../src/extensao/protocolo-controle.js";
+import { testarEstabilidade } from "./estabilidade.js";
 import { testarFormularios } from "./formularios.js";
 import { testarMultichat } from "./multichat.js";
 
@@ -877,6 +878,8 @@ try {
   for (const [nome, contexto] of contextos) {
     await testarMultichat({ nome, contexto, origem, url: destino + "/demo", executar, executarComAmbiente, pontoDaImagem });
   }
+  await Promise.all(Array.from(contextos, ([nome, contexto]) =>
+    testarEstabilidade({ nome, contexto, origem, url: destino + "/demo", executar, executarCLI })));
 } finally {
   await Promise.all(Array.from(contextos.values(), contexto => contexto.close()));
   await controle.encerrar();

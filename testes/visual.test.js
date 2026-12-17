@@ -36,6 +36,8 @@ test("a primeira captura aguarda o aviso de depuração e recusa cliques depois 
           return;
         }
         assert.equal(metodo, "Page.captureScreenshot");
+        assert.equal(dados.optimizeForSpeed, true);
+        assert.equal(dados.quality, 82);
         alturasCapturadas.push(vista.altura);
         if (mudarDuranteCaptura) vista.altura = 855;
         return { data: "AA==" };
@@ -51,6 +53,7 @@ test("a primeira captura aguarda o aviso de depuração e recusa cliques depois 
   });
 
   const primeira = await capturarAba(vinculo);
+  assert.equal(primeira.tentativas, 1);
   assert.equal(primeira.altura, 855);
   assert.deepEqual(alturasCapturadas, [855]);
   await clicarPonto(vinculo, { captura: primeira.captura, x: 80, y: 150 });
@@ -66,6 +69,7 @@ test("a primeira captura aguarda o aviso de depuração e recusa cliques depois 
   await encerrarVisao();
   mudarDuranteCaptura = true;
   const nova = await capturarAba(vinculo);
+  assert.equal(nova.tentativas, 2);
   assert.equal(nova.altura, 855);
   assert.deepEqual(alturasCapturadas.slice(-2), [911, 855]);
 });
@@ -159,4 +163,127 @@ test("abas distintas mantêm capturas, cliques e encerramentos independentes", a
   assert.deepEqual(anexadas, new Set([18, 25]));
   await encerrarVisao();
   assert.equal(anexadas.size, 0);
+});
+
+async function simularDepurador(t) {
+  const vinculo = { abaId: 9, origem: "https://example.invalid" };
+  const vista = { url: vinculo.origem + "/pedido", largura: 640, altura: 480, x: 0, y: 0, pixelsPorUnidade: 1, escala: 1 };
+  const eventos = [];
+  const sim = { vinculo, vista, eventos, documento: "original", imagem: () => ({ data: "AA==" }) };
+  globalThis.chrome = {
+    tabs: {
+      get: async () => ({ url: vista.url }),
+      onRemoved: { addListener(fn) { sim.removida = fn; } },
+      onUpdated: { addListener(fn) { sim.atualizada = fn; } }
+    },
+    scripting: {
+      async executeScript({ args: [comando] }) {
+        assert.equal(comando.tipo, "vista");
+        return [{ documentId: sim.documento, result: { ...vista } }];
+      }
+    },
+    debugger: {
+      onDetach: { addListener(fn) { sim.cancelada = fn; } },
+      async attach() { eventos.push("anexar"); },
+      async detach() { eventos.push("soltar"); await sim.aoSoltar?.(); },
+      async sendCommand(alvo, metodo) {
+        assert.equal(alvo.tabId, vinculo.abaId);
+        assert.equal(metodo, "Page.captureScreenshot");
+        eventos.push("capturar");
+        return sim.imagem();
+      }
+    }
+  };
+  globalThis.createImageBitmap = async () => ({ width: 640, height: 480, close() {} });
+  // Acelere a estabilização e os dois timeouts do depurador, mantendo o
+  // orçamento do chamador e o encerramento por ociosidade em tempo real.
+  const temporizador = globalThis.setTimeout;
+  const intervalos = new Map([[100, 1], [200, 1], [3000, 15], [5000, 25]]);
+  t.mock.method(globalThis, "setTimeout", (acao, ms) => temporizador(acao, intervalos.get(ms) ?? ms));
+  const visual = await import("../src/extensao/visual.js?simulacao=" + encodeURIComponent(t.name));
+  t.after(async () => {
+    await visual.encerrarVisao();
+    delete globalThis.chrome;
+    delete globalThis.createImageBitmap;
+  });
+  sim.capturar = (anterior, opcoes) => visual.capturarAba(vinculo, anterior, opcoes);
+  sim.devolver = () => visual.encerrarVisao(vinculo.abaId);
+  return sim;
+}
+
+test("timeout repete só a imagem na mesma sequência e ignora a resposta atrasada", async t => {
+  const sim = await simularDepurador(t);
+  const inicial = await sim.capturar();
+  const atrasada = Promise.withResolvers();
+  sim.imagem = () => {
+    sim.imagem = () => ({ data: "AQ==" });
+    return atrasada.promise;
+  };
+  const nova = await sim.capturar(inicial.captura, { documento: sim.documento, url: sim.vista.url });
+  assert.equal(nova.tentativas, 2);
+  assert.equal(nova.imagem, "AQ==");
+  assert.deepEqual(sim.eventos, ["anexar", "capturar", "capturar", "soltar", "anexar", "capturar"]);
+  atrasada.resolve({ data: "Ag==" });
+  await assert.rejects(sim.capturar(inicial.captura), /sequência/);
+  const continua = await sim.capturar(nova.captura);
+  assert.equal(continua.tentativas, 1);
+  sim.eventos.length = 0;
+  let agora = Date.parse(continua.validaAte) - 100;
+  t.mock.method(Date, "now", () => agora);
+  sim.aoSoltar = () => { agora += 200; };
+  sim.imagem = () => ({ data: "" });
+  await assert.rejects(sim.capturar(continua.captura), /1 tentativa.*sequência.*venceu/);
+  assert.deepEqual(sim.eventos, ["capturar", "soltar"]);
+});
+
+test("dois timeouts encerram só a sessão da captura e invalidam a referência anterior", async t => {
+  const sim = await simularDepurador(t);
+  const primeira = await sim.capturar();
+  sim.imagem = () => new Promise(() => {});
+  await assert.rejects(sim.capturar(primeira.captura), /2 tentativas.*a tempo/);
+  await assert.rejects(sim.capturar(primeira.captura), /sequência/);
+  assert.deepEqual(sim.eventos, ["anexar", "capturar", "capturar", "soltar", "anexar", "capturar", "soltar"]);
+});
+
+test("o prazo da operação limita a captura inteira, até durante a reanexação", async t => {
+  const sim = await simularDepurador(t);
+  await assert.rejects(sim.capturar(null, { ate: Date.now() - 1 }), /prazo/);
+  assert.deepEqual(sim.eventos, []);
+  sim.imagem = () => { throw new Error("Unable to capture screenshot"); };
+  const soltar = Promise.withResolvers();
+  sim.aoSoltar = () => soltar.promise;
+  await assert.rejects(sim.capturar(null, { ate: Date.now() + 150 }), /1 tentativa.*prazo/);
+  soltar.resolve();
+  await sim.devolver();
+  assert.deepEqual(sim.eventos, ["anexar", "capturar", "soltar"]);
+});
+
+test("recuperação interrompida por cancelamento, carregamento ou remoção não retoma o controle", async t => {
+  const sim = await simularDepurador(t);
+  const id = sim.vinculo.abaId;
+  for (const interromper of [() => sim.cancelada({ tabId: id }), () => sim.atualizada(id, { status: "loading" }),
+    () => sim.removida(id), () => sim.devolver()]) {
+    sim.eventos.length = 0;
+    sim.aoSoltar = () => { void interromper(); };
+    sim.imagem = () => ({ data: "" });
+    await assert.rejects(sim.capturar(), /controle visual mudou/);
+    assert.deepEqual(sim.eventos, ["anexar", "capturar", "soltar"]);
+  }
+});
+
+test("o documento, o endereço e o zoom são conferidos antes de repetir uma captura", async t => {
+  const sim = await simularDepurador(t);
+  await assert.rejects(sim.capturar(null, { documento: "outro" }), /mudou/);
+  await assert.rejects(sim.capturar(null, { url: sim.vista.url + "#outro" }), /mudou/);
+  assert(!sim.eventos.includes("capturar"));
+  for (const mudar of [() => { sim.documento = "novo"; }, () => { sim.vista.url += "#a"; },
+    () => { sim.vista.escala = 2; }]) {
+    sim.eventos.length = 0;
+    sim.imagem = () => { mudar(); throw new Error("Unable to capture screenshot"); };
+    await assert.rejects(sim.capturar(), /mudou/);
+    assert.equal(sim.eventos.filter(item => item === "capturar").length, 1);
+    assert.equal(sim.eventos.at(-1), "soltar");
+  }
+  sim.imagem = () => { throw new Error("Permission denied"); };
+  await assert.rejects(sim.capturar(), /1 tentativa.*Permission denied/);
 });

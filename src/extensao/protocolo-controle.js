@@ -38,6 +38,10 @@ export function rotuloConversa(conversa) {
   return conversa ? "Conversa " + conversa.slice(0, 8) : "Sessão local";
 }
 
+export function exigeObservacaoAtualizada(comando) {
+  return Boolean(comando.estavelMs || comando.campos || comando.listarCampos);
+}
+
 export function validarComando(dados) {
   if (!dados || !OPERACOES.includes(dados.operacao)) throw new Error("Operação desconhecida. Use --ajuda.");
   const comando = { operacao: dados.operacao };
@@ -60,6 +64,31 @@ export function validarComando(dados) {
     }
     if (dados.ler === true) comando.ler = true;
     if (dados.capturar === true) comando.capturar = true;
+  }
+  if (dados.estavelMs !== undefined) {
+    if (!["ler", "capturar"].includes(comando.operacao) && !comando.ler && !comando.capturar) {
+      throw new Error("Use --estavel-ms quando pedir uma leitura ou captura.");
+    }
+    comando.estavelMs = inteiro(dados.estavelMs, "--estavel-ms", 200, 3000);
+  }
+  if (dados.campos !== undefined || dados.listarCampos !== undefined) {
+    if ((comando.operacao !== "ler" && !comando.ler) || dados.continuar !== undefined ||
+        dados.conteudo || comando.capturar) {
+      throw new Error("Use --campo ou --listar-campos com uma leitura nova, sem --conteudo ou --capturar.");
+    }
+    if (dados.listarCampos !== undefined) {
+      if (dados.listarCampos !== true || dados.campos !== undefined || dados.formulario) {
+        throw new Error("Use --listar-campos sem --campo ou --formulario.");
+      }
+      comando.listarCampos = true;
+    } else {
+      if (!Array.isArray(dados.campos) || !dados.campos.length || dados.campos.length > LIMITE_CONTROLES ||
+          dados.campos.some(nome => typeof nome !== "string" || !nome.trim() || nome.length > 100)) {
+        throw new Error("Use --campo com um rótulo de 1 a 100 caracteres. Repita para até " + LIMITE_CONTROLES + " campos.");
+      }
+      comando.campos = [...new Set(dados.campos.map(nome => nome.trim()))];
+      comando.formulario = true;
+    }
   }
   if ((dados.formulario === true || dados.conteudo === true) && comando.operacao !== "ler" && !comando.ler) {
     throw new Error("Use --formulario ou --conteudo com ler ou acrescente --ler à ação.");

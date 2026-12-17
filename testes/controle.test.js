@@ -154,9 +154,52 @@ test("a CLI bloqueia conversas em ponte ou extensão antigas antes de executar",
   let envios = 0;
   extensao.on("message", () => envios++);
   await assert.rejects(rodarControle(comando, ambiente.cliente), /recarregue a extensão/);
+  const esperar = { operacao: "abrir", url: "https://example.invalid", ler: true, estavelMs: 600 };
+  const restrita = { operacao: "ler", aba: 5, campos: ["Total"] };
+  await assert.rejects(rodarControle(esperar, ambiente.cliente), /recarregue a extensão/);
+  await assert.rejects(rodarControle(restrita, ambiente.cliente), /recarregue a extensão/);
   await writeFile(ambiente.cliente.identidade, JSON.stringify({ chave: ambiente.chave }));
   await assert.rejects(rodarControle(comando, ambiente.cliente), /Reinicie a ponte/);
+  await assert.rejects(rodarControle(esperar, ambiente.cliente), /Reinicie a ponte/);
+  await assert.rejects(rodarControle(restrita, ambiente.cliente), /Reinicie a ponte/);
   assert.equal(envios, 0);
+});
+
+test("seleção de campos é explícita e não permite incluir a página ou uma imagem", () => {
+  const ler = { operacao: "ler", aba: 5 };
+  const filtrada = { ...ler, campos: [" Oferta ", "Total", "Oferta"] };
+  const comando = validarComando(filtrada);
+  assert.deepEqual(comando.campos, ["Oferta", "Total"]);
+  assert.equal(comando.formulario, true);
+  assert.deepEqual(validarComando(comando), comando);
+  const lista = validarComando({ ...ler, listarCampos: true });
+  assert.equal(lista.listarCampos, true);
+  assert(!lista.formulario);
+  assert.deepEqual(validarComando(lista), lista);
+  for (const campos of [[], "Preço", [" "], [false], null, ["x".repeat(101)], Array(37).fill("valor")]) {
+    assert.throws(() => validarComando({ ...ler, campos }), /--campo/);
+  }
+  for (const opcao of [{ continuar: randomUUID() }, { conteudo: true }, { capturar: true }]) {
+    assert.throws(() => validarComando({ ...filtrada, ...opcao }), /--campo/);
+    assert.throws(() => validarComando({ ...lista, ...opcao }), /--campo/);
+  }
+  assert.throws(() => validarComando({ ...lista, formulario: true }), /--listar-campos/);
+  assert.throws(() => validarComando({ ...lista, campos: ["Oferta"] }), /--listar-campos/);
+  assert.throws(() => validarComando({ operacao: "capturar", campos: ["Total"] }), /--campo/);
+});
+
+test("a janela de estabilidade é limitada e exige leitura ou captura", () => {
+  for (const operacao of ["ler", "capturar"]) {
+    for (const estavelMs of [200, 1200, 3000]) {
+      const comando = validarComando({ operacao, estavelMs });
+      assert.equal(validarComando(comando).estavelMs, estavelMs);
+    }
+  }
+  for (const estavelMs of [0, 199, 3001, 200.5, "500", true, null]) {
+    assert.throws(() => validarComando({ operacao: "ler", estavelMs }), /estavel-ms/);
+  }
+  assert.throws(() => validarComando({ operacao: "rolar", estavelMs: 500 }), /leitura ou captura/);
+  assert.equal(validarComando({ operacao: "rolar", capturar: true, estavelMs: 650 }).estavelMs, 650);
 });
 
 test("fechar exige uma aba explícita e valida a referência de leitura", () => {

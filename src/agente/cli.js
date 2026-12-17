@@ -9,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { ENDERECO_CONTROLE, IDENTIDADE_CONTROLE } from "./controle.js";
 import { LIMITE_RESPOSTA } from "../extensao/limites.js";
-import { identificadorValido, NAVEGADORES, validarComando } from "../extensao/protocolo-controle.js";
+import { exigeObservacaoAtualizada, identificadorValido, NAVEGADORES, validarComando } from "../extensao/protocolo-controle.js";
 
 const pastaCapturas = fileURLToPath(new URL("../../.abaqui/capturas/", import.meta.url));
 
@@ -40,7 +40,10 @@ export async function rodarControle(dados, { endereco = ENDERECO_CONTROLE, ident
     if (erro.code === "ENOENT") throw new Error("Inicie o agente com npm start.");
     throw erro;
   });
-  const { chave, multichat } = JSON.parse(credencial);
+  const { chave, multichat, estabilidade } = JSON.parse(credencial);
+  if (exigeObservacaoAtualizada(comando) && !estabilidade) {
+    throw new Error("A ponte atual não reconhece as opções de leitura. Reinicie a ponte atualizada com npm start.");
+  }
   if (comando.conversa && comando.operacao !== "estado" && multichat !== true) {
     throw new Error("A ponte atual não distingue conversas. Reinicie a ponte atualizada com npm start.");
   }
@@ -120,6 +123,8 @@ async function main() {
     options: {
       ajuda: { type: "boolean", short: "h" },
       conversa: { type: "string" }, ativar: { type: "boolean" },
+      "estavel-ms": { type: "string" },
+      "listar-campos": { type: "boolean" }, campo: { type: "string", multiple: true },
       navegador: { type: "string" }, aba: { type: "string" }, busca: { type: "string" },
       url: { type: "string" }, tarefa: { type: "string" }, detalhes: { type: "boolean" }, conteudo: { type: "boolean" },
       formulario: { type: "boolean" }, ler: { type: "boolean" }, capturar: { type: "boolean" },
@@ -139,6 +144,8 @@ async function main() {
       "  focar (--aba ID | --url URL | --busca TERMO) [--tarefa NOME]",
       "  abrir --url URL [--aba ID] [--tarefa NOME] [--ativar]",
       "  ler [--aba ID] [--conteudo] [--formulario] [--capturar]",
+      "  ler --aba ID --listar-campos   Lista rótulos sem os valores.",
+      "  ler --aba ID --campo RÓTULO [--campo RÓTULO]   Retorna só os campos pedidos. Também funciona com --ler.",
       "  ler --aba ID --continuar UUID",
       "  capturar [--aba ID] [--arquivo CAMINHO.jpg | --quadros N --intervalo MS]",
       "  clicar-ponto --aba ID --captura UUID --x X --y Y",
@@ -153,6 +160,7 @@ async function main() {
       "  liberar [--aba ID]    Fecha uma aba auxiliar aberta pelo Abaqui ou devolve uma aba existente.",
       "  fechar --aba ID [--leitura UUID]   Fecha só a aba indicada, sem ativá-la. Abas pessoais ou devolvidas exigem uma leitura recente.",
       "Acrescente --ler [--conteudo] [--formulario] ou --capturar às ações para conferir o resultado.",
+      "Use --estavel-ms N (200 a 3000) para exigir mais tempo sem mudanças antes da leitura ou captura.",
       "Use --conversa NOME em todos os comandos do mesmo trabalho, inclusive consultar.",
       "Sem essa opção, a CLI usa ABAQUI_CONVERSA, CODEX_THREAD_ID ou CODEX_SESSION_ID, nessa ordem.",
       "Em uma conversa, abrir usa o segundo plano por padrão. Use --ativar para trazer a aba à frente.",
@@ -163,12 +171,15 @@ async function main() {
   }
   if (positionals.length !== 1) throw new Error("Informe uma operação por comando.");
   const comando = { ...values, operacao: positionals[0] };
-  for (const campo of ["aba", "pixels", "controle", "opcao", "painel", "x", "y", "quadros", "intervalo"]) {
+  for (const campo of ["aba", "pixels", "controle", "opcao", "painel", "x", "y", "quadros", "intervalo", "estavel-ms"]) {
     if (comando[campo] !== undefined) {
       if (!/^-?\d+$/.test(comando[campo])) throw new Error("Informe um número inteiro para " + campo + ".");
       comando[campo] = Number(comando[campo]);
     }
   }
+  comando.estavelMs = comando["estavel-ms"];
+  comando.listarCampos = comando["listar-campos"];
+  comando.campos = comando.campo;
   const interrupcao = new AbortController();
   const interromper = () => interrupcao.abort();
   process.once("SIGINT", interromper);

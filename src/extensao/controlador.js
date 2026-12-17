@@ -6,6 +6,8 @@ import {
   guardarPonteiro, liberarAba, marcarControle, ocupada, organizarAba, pronto, reservar, situacaoAba
 } from "./abasControle.js";
 import { criarFilaPorChave } from "./filas.js";
+import { aguardarPagina } from "./estabilidade.js";
+import { comPrazo } from "./prazos.js";
 import { urlWeb, validarComando } from "./protocolo-controle.js";
 import { capturarAba, clicarPonto, encerrarVisao, invalidarCaptura } from "./visual.js";
 
@@ -99,27 +101,39 @@ async function abrir(comando, aba, nova) {
   return complementar(resultado, comando, new URL(comando.url).origin, urlAnterior);
 }
 
-async function observar(aba, vinculo, comando) {
+function continuacao(vinculo, comando) {
+  if (!comando.continuar) return;
+  const anterior = leituras.get(vinculo.abaId);
+  if (!anterior?.continua || anterior.id !== comando.continuar || anterior.ate <= Date.now() ||
+      anterior.origem !== vinculo.origem || anterior.conversa !== comando.conversa) {
+    throw new Error("A continuação não está disponível. Comece uma leitura nova.");
+  }
+  return anterior;
+}
+
+async function observar(vinculo, comando, verificacao) {
   for (const [id, leitura] of leituras) {
     if (leitura.ate <= Date.now()) leituras.delete(id);
   }
-  const anterior = comando.continuar && leituras.get(aba.id);
-  if (comando.continuar && (!anterior?.continua || anterior.id !== comando.continuar ||
-      anterior.origem !== vinculo.origem || anterior.conversa !== comando.conversa)) {
-    throw new Error("A continuação não está disponível. Comece uma leitura nova.");
-  }
+  const anterior = continuacao(vinculo, comando);
   const conteudo = anterior?.conteudo ?? comando.conteudo;
   const formulario = anterior?.formulario ?? (comando.formulario === true);
-  if (!comando.ler) await assumirControle(aba, comando);
-  const observacao = await lerAba(vinculo, conteudo, anterior?.observacao, formulario);
+  const { campos, listarCampos } = comando;
+  const ate = Math.min(comando.ate, Date.now() + 4000);
+  const observacao = await comPrazo(
+    () => lerAba(vinculo, conteudo, anterior?.observacao, formulario, { ...verificacao, ate, campos, listarCampos }),
+    ate - Date.now(), new Error("A leitura demorou demais. Confira a aba novamente.")
+  );
   const id = crypto.randomUUID();
   const { cortes } = observacao;
   const continua = cortes.controles || cortes.texto === true;
-  leituras.set(aba.id, {
-    id, origem: vinculo.origem, conversa: comando.conversa, observacao, conteudo, formulario, continua, ate: Date.now() + validadeLeitura
+  leituras.set(vinculo.abaId, {
+    id, origem: vinculo.origem, conversa: comando.conversa, observacao, conteudo, formulario,
+    campos, listarCampos, continua, ate: Date.now() + validadeLeitura
   });
   const controles = observacao.controles.map(({ destino, ...controle }) => controle);
-  const resposta = { aba: aba.id, leitura: id, controles, cortes };
+  const resposta = { aba: vinculo.abaId, leitura: id, controles, cortes };
+  if (observacao.camposAusentes) resposta.camposAusentes = observacao.camposAusentes;
   if (conteudo) resposta.texto = observacao.texto;
   if (continua) resposta.continuar = id;
   return resposta;
@@ -171,8 +185,10 @@ async function rolar(aba, vinculo, comando) {
   return { aba: aba.id, ...resultado };
 }
 
-export async function executarComando(dados, { conferirPrazo = () => {}, vinculoPainel } = {}) {
+export async function executarComando(dados, { conferirPrazo = () => {}, vinculoPainel, ate = Infinity } = {}) {
   const comando = validarComando(dados);
+  // Reserve tempo para devolver a confirmação da ação mesmo se a imagem falhar.
+  comando.ate = ate - 700;
   await pronto;
   conferirPrazo();
   if (comando.operacao === "abas") {
@@ -228,6 +244,19 @@ async function executarNoDestino(comando, id) {
   }
   if (comando.operacao === "abrir") return abrir(comando, aba, false);
   const vinculo = { abaId: aba.id, origem: urlWeb(aba.url).origin };
+  if (comando.operacao === "ler" || comando.operacao === "capturar") {
+    const anterior = continuacao(vinculo, comando);
+    if (anterior) {
+      if ((anterior.campos || anterior.listarCampos) && (comando.capturar || comando.conteudo)) {
+        throw new Error("Continue a leitura de campos sem --conteudo ou --capturar.");
+      }
+      comando.formulario = anterior.formulario;
+      comando.campos = anterior.campos;
+      comando.listarCampos = anterior.listarCampos;
+    }
+    if (!comando.captura) await assumirControle(aba, comando);
+    return complementar({ aba: id }, comando, vinculo.origem);
+  }
   const { aguardarSaida, ...resultado } = await executarNaAba(aba, vinculo, comando);
   return complementar(resultado, comando, vinculo.origem, aguardarSaida ? aba.url : undefined);
 }
@@ -241,58 +270,53 @@ async function executarNaAba(aba, vinculo, comando) {
     const { executada } = await digitarNaAba(vinculo, comando.texto);
     return { aba: aba.id, executada };
   }
-  if (comando.operacao === "capturar") {
-    if (!comando.captura) await assumirControle(aba, comando);
-    return capturarAba(vinculo, comando.captura);
-  }
   if (comando.operacao === "clicar-ponto") {
     const { executada, posicaoPonteiro } = await clicarPonto(vinculo, comando);
     leituras.delete(aba.id);
     await guardarPonteiro(aba.id, posicaoPonteiro);
     return { aba: aba.id, executada };
   }
-  if (comando.operacao === "ler") return observar(aba, vinculo, comando);
   if (comando.operacao === "paineis") return listarPaineis(aba, vinculo, comando);
   if (comando.operacao === "rolar") return rolar(aba, vinculo, comando);
   return alterar(aba, vinculo, comando);
 }
 
-async function aguardarPagina(id, origem, urlAnterior) {
-  const limite = Date.now() + 5000;
-  do {
-    const aba = await chrome.tabs.get(id);
-    if (aba.status === "complete" && !aba.pendingUrl && aba.url !== urlAnterior) {
-      if (urlWeb(aba.url)?.origin !== origem) throw new Error("Confira a nova origem da aba antes de observá-la.");
-      return aba;
-    }
-    await new Promise(resolve => setTimeout(resolve, 80));
-  } while (Date.now() < limite);
-  throw new Error("A página ainda está carregando. Observe a aba novamente.");
-}
-
 // Uma falha ao observar a página depois da ação não apaga a confirmação da ação.
 async function complementar(resultado, comando, origem, urlAnterior) {
-  if (!comando.ler && !comando.capturar) return resultado;
+  const leituraDireta = comando.operacao === "ler";
+  const capturaDireta = comando.operacao === "capturar";
+  if (!leituraDireta && !capturaDireta && !comando.ler && !comando.capturar) return resultado;
   const vinculo = { abaId: resultado.aba, origem };
-  let aba;
+  let verificacao;
   try {
-    aba = await aguardarPagina(resultado.aba, origem, urlAnterior);
+    verificacao = await aguardarPagina(vinculo, {
+      operacao: comando.operacao, formulario: comando.formulario, campos: comando.campos,
+      urlAnterior, ate: comando.ate, estavelMs: comando.estavelMs
+    });
+    resultado.pagina = verificacao.pagina;
   } catch (erro) {
+    if (leituraDireta || capturaDireta) throw erro;
     if (comando.ler) resultado.erroLeitura = erro.message;
     if (comando.capturar) resultado.erroCaptura = erro.message;
     return resultado;
   }
-  if (comando.ler) {
+  if (leituraDireta || comando.ler) {
     try {
-      Object.assign(resultado, await observar(aba, vinculo, comando));
+      Object.assign(resultado, await observar(vinculo, comando, verificacao));
     } catch (erro) {
+      if (leituraDireta) throw erro;
       resultado.erroLeitura = erro.message;
     }
   }
-  if (comando.capturar) {
+  if (capturaDireta || comando.capturar) {
     try {
-      resultado.quadro = await capturarAba(vinculo);
+      const quadro = await capturarAba(vinculo, comando.captura, {
+        documento: verificacao.documento, url: verificacao.url, ate: comando.ate
+      });
+      if (capturaDireta) Object.assign(resultado, quadro);
+      else resultado.quadro = quadro;
     } catch (erro) {
+      if (capturaDireta) throw erro;
       resultado.erroCaptura = erro.message;
     }
   }

@@ -8,6 +8,10 @@ export async function interagirPagina(comando) {
   const papeisClicaveis = ["button", "tab", "checkbox", "radio", "switch", "spinbutton", "option", "menuitem", "menuitemcheckbox", "menuitemradio"]
     .map(papel => `[role~="${papel}"]`).join(", ");
   const seletorControles = controlesNativos + ", [contenteditable], " + papeisClicaveis;
+  const seletorCampos = "input, textarea, select, output, [contenteditable], [role~=spinbutton], " +
+    "[role~=checkbox], [role~=radio], [role~=switch]";
+  const normalizar = nome => nome.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().replace(/\s+/gu, " ").trim();
+  const filtro = comando.campos && new Set(comando.campos.map(normalizar));
   const compactar = (texto, limite) => (texto ?? "").replace(/\s+/g, " ").trim().slice(0, limite);
   const compactarRotulo = texto => compactar(texto, 100);
   const visivel = elemento => elemento instanceof HTMLElement &&
@@ -48,25 +52,33 @@ export async function interagirPagina(comando) {
   }
 
   function textoRotulo(rotulo) {
-    if (!rotulo || rotulo.isContentEditable || rotulo.matches("input, textarea, select")) return "";
-    if (!rotulo.querySelector("input, textarea, select, [contenteditable]")) return rotulo.innerText ?? rotulo.textContent;
+    if (!rotulo || rotulo.isContentEditable || rotulo.matches("input, textarea, select, output")) return "";
+    if (!rotulo.querySelector("input, textarea, select, output, [contenteditable]")) return rotulo.innerText ?? rotulo.textContent;
     // Leia o rótulo na página para respeitar a visibilidade e excluir valores de campos aninhados.
     const nos = document.createNodeIterator(rotulo, NodeFilter.SHOW_TEXT);
     let texto = "";
     for (let no = nos.nextNode(); no && texto.length < 100; no = nos.nextNode()) {
-      if (textoLegivel(no)) texto += " " + compactarRotulo(no.nodeValue);
+      if (textoLegivel(no) && !no.parentElement.closest("output")) texto += " " + compactarRotulo(no.nodeValue);
     }
     return texto;
   }
 
-  function descrever(elemento, formulario) {
+  function descrever(elemento, formulario, listar = false) {
     if (!visivel(elemento) || sensivel(elemento)) return null;
     const estado = estadoCampo(elemento);
-    if (!formulario && (estado.desativado || estado.somenteLeitura)) return null;
+    if (!formulario && !listar && (estado.desativado || estado.somenteLeitura)) return null;
     const papelClicavel = elemento.matches(papeisClicaveis);
     const campo = tipoEditavel(elemento);
     const campoNativo = elemento.matches("input, textarea");
     const opcoesNativas = elemento instanceof HTMLSelectElement;
+    const saida = elemento instanceof HTMLOutputElement;
+    if (saida) estado.somenteLeitura = true;
+    const tipoCampo = campo || (opcoesNativas && "select") || (saida && "output") ||
+      (campoNativo && ["date", "time", "datetime-local", "month", "week", "range", "color", "checkbox", "radio"]
+        .includes(elemento.type) && elemento.type) ||
+      (papelClicavel && elemento.getAttribute("role").split(/\s+/).find(tipo =>
+        ["spinbutton", "radio", "switch", "checkbox"].includes(tipo)));
+    if ((listar || filtro) && !tipoCampo) return null;
     const referencias = (elemento.getAttribute("aria-labelledby") ?? "").trim();
     const rotuloReferenciado = referencias && referencias.split(/\s+/)
       .map(id => textoRotulo(document.getElementById(id))).join(" ");
@@ -75,15 +87,20 @@ export async function interagirPagina(comando) {
       compactarRotulo(Array.from(elemento.labels ?? [], textoRotulo).join(" ")) ||
       compactarRotulo(elemento.getAttribute("aria-placeholder")) ||
       (campoNativo && compactarRotulo(elemento.placeholder)) ||
-      (!campoNativo && !opcoesNativas && compactarRotulo(textoRotulo(elemento))) ||
+      (!campoNativo && !opcoesNativas && !saida && tipoCampo !== "spinbutton" && compactarRotulo(textoRotulo(elemento))) ||
       compactarRotulo(elemento.title) ||
-      ((campo || campoNativo || opcoesNativas) && (compactarRotulo(elemento.name) || compactarRotulo(elemento.id))) ||
+      ((campo || campoNativo || opcoesNativas || saida || tipoCampo) && (compactarRotulo(elemento.name) || compactarRotulo(elemento.id))) ||
       (campo === "number" && "Campo numérico") || (campo && "Campo de texto editável") ||
       (opcoesNativas && "Lista de opções") ||
       (elemento.type === "checkbox" && "Caixa de seleção") || (elemento.type === "radio" && "Opção");
-    if (!rotulo) return null;
+    if (!rotulo || (filtro && !filtro.has(normalizar(rotulo)))) return null;
+    // A descoberta de rótulos não precisa ler valores, opções ou marcações.
+    if (listar) return { tipo: "ler", rotulo, campo: tipoCampo, ...estado };
     const base = formulario ? { rotulo, ...estado } : { rotulo };
 
+    if (saida && formulario) {
+      return { tipo: "ler", ...base, campo: "output", somenteLeitura: true, ...valorCampo(elemento.value) };
+    }
     if (elemento instanceof HTMLAnchorElement && elemento.hasAttribute("href")) {
       const alvo = elemento.target || (papelClicavel && document.querySelector("base[target]")?.target);
       if (elemento.hasAttribute("download") || (alvo && alvo !== "_self")) return null;
@@ -370,6 +387,63 @@ export async function interagirPagina(comando) {
     return { executada: true, indicada: interfacesNaPagina().length > 0 };
   }
 
+  if (comando.tipo === "estabilidade") {
+    // A comparação acontece apenas no mundo isolado deste documento. O worker
+    // recebe sinais de mudança, sem receber os valores intermediários.
+    const chaveEspera = "__abaquiEspera";
+    let estado = globalThis[chaveEspera];
+    if (comando.encerrar) {
+      if (estado?.id === comando.id) estado.encerrar();
+      return { encerrada: true };
+    }
+    if (document.readyState !== "complete" || !document.body) return { carregada: false };
+    if (estado?.id !== comando.id) {
+      estado?.encerrar();
+      estado = { id: comando.id, mudou: true };
+      const observador = new MutationObserver(() => { estado.mudou = true; });
+      observador.observe(document.documentElement, {
+        subtree: true, childList: true, characterData: true,
+        attributeFilter: ["class", "hidden", "inert", "disabled", "readonly", "aria-busy", "aria-hidden",
+          "aria-disabled", "aria-checked", "aria-selected", "aria-readonly", "aria-valuenow", "checked", "selected", "value"]
+      });
+      estado.encerrar = () => {
+        observador.disconnect();
+        clearTimeout(estado.timer);
+        if (globalThis[chaveEspera] === estado) delete globalThis[chaveEspera];
+      };
+      // Limpeza de reserva caso o worker seja encerrado durante uma medição.
+      estado.timer = setTimeout(estado.encerrar, 12000);
+      globalThis[chaveEspera] = estado;
+    }
+    const medicao = {
+      carregada: true, url: location.href, mudou: estado.mudou, oculta: document.hidden,
+      recente: performance.now() - (performance.getEntriesByType("navigation")[0]?.loadEventEnd ?? 0) < 500,
+      ocupada: Array.from(document.querySelectorAll('[aria-busy="true"]')).some(visivel)
+    };
+    estado.mudou = false;
+    if (comando.formulario) {
+      // Atribuir input.value por script não dispara necessariamente uma mutação,
+      // nem eventos de edição. Inclua totais somente leitura e campos desativados.
+      const campos = [];
+      for (const campo of document.querySelectorAll(seletorCampos)) {
+        if (filtro ? !descrever(campo, true, true) : sensivel(campo) || !visivel(campo)) continue;
+        if (campos.length >= 256) {
+          medicao.incompleta = true;
+          break;
+        }
+        const selecao = campo.multiple && campo.selectedOptions
+          ? Array.from(campo.selectedOptions, item => item.index) : campo.selectedIndex;
+        const valor = String(campo.value ?? campo.getAttribute("aria-valuenow") ?? campo.getAttribute("aria-checked") ?? "");
+        campos.push([valor.slice(0, comando.limites.digitacao), valor.length,
+          campo.checked, campo.indeterminate, selecao, campo.disabled, campo.readOnly]);
+      }
+      const atual = JSON.stringify(campos);
+      medicao.camposMudaram = estado.campos !== atual;
+      estado.campos = atual;
+    }
+    return medicao;
+  }
+
   if (comando.tipo === "vista") {
     return {
       url: location.href, largura: innerWidth, altura: innerHeight, x: scrollX, y: scrollY,
@@ -455,6 +529,10 @@ export async function interagirPagina(comando) {
   }
 
   if (comando.tipo === "ler") {
+    if (comando.ate && Date.now() >= comando.ate) return { erro: "O prazo da leitura venceu." };
+    if (comando.urlEsperada && (location.href !== comando.urlEsperada || document.readyState !== "complete")) {
+      return { erro: "A página mudou durante a espera. Faça uma leitura nova." };
+    }
     if (!document.body) throw new Error("A página ainda está carregando.");
     const anterior = globalThis[chave];
     let cursor;
@@ -467,7 +545,8 @@ export async function interagirPagina(comando) {
     } else {
       cursor = {
         corpo: document.body,
-        elementos: document.querySelectorAll(seletorControles),
+        elementos: document.querySelectorAll(filtro || comando.listarCampos ? seletorCampos : seletorControles),
+        encontrados: filtro && new Set(),
         indice: 0,
         texto: comando.conteudo ? {
           nos: document.createNodeIterator(document.body, NodeFilter.SHOW_TEXT),
@@ -481,10 +560,13 @@ export async function interagirPagina(comando) {
     const itens = new Map();
     while (cursor.elementos && cursor.indice < cursor.elementos.length) {
       const elemento = cursor.elementos[cursor.indice];
-      const descricao = elemento.getRootNode() === document && descrever(elemento, comando.formulario);
+      const descricao = elemento.getRootNode() === document && descrever(elemento, comando.formulario, comando.listarCampos);
       if (descricao && itens.size >= comando.limites.controles) break;
       cursor.indice++;
-      if (descricao) itens.set(itens.size + 1, { elemento, descricao });
+      if (descricao) {
+        cursor.encontrados?.add(normalizar(descricao.rotulo));
+        itens.set(itens.size + 1, { elemento, descricao });
+      }
     }
     if (cursor.indice === cursor.elementos?.length) cursor.elementos = null;
     const cortes = { controles: cursor.elementos !== null };
@@ -499,6 +581,7 @@ export async function interagirPagina(comando) {
       numero,
       url: location.href,
       cortes,
+      ...(filtro && !cortes.controles && { camposAusentes: comando.campos.filter(nome => !cursor.encontrados.has(normalizar(nome))) }),
       ...(texto && { texto: texto.conteudo }),
       controles: Array.from(itens, ([id, { descricao, elemento }]) => ({
         id, ...descricao, ...(comando.formulario && elemento === document.activeElement && { emFoco: true })

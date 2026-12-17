@@ -15,7 +15,7 @@ async function injetar(vinculo, comando, documento) {
   const [resultado] = await chrome.scripting.executeScript({
     target: alvo,
     world: "ISOLATED",
-    injectImmediately: ["indicador", "vista", "apontar"].includes(comando.tipo),
+    injectImmediately: ["indicador", "vista", "apontar", "estabilidade"].includes(comando.tipo),
     func: interagirPagina,
     args: [{ ...comando, origem: vinculo.origem, limites }]
   });
@@ -24,9 +24,16 @@ async function injetar(vinculo, comando, documento) {
   return { ...resultado.result, documento: resultado.documentId };
 }
 
-export async function lerAba(vinculo, conteudo, anterior, formulario = false) {
-  const comando = { tipo: "ler", conteudo, formulario };
-  if (!anterior) return injetar(vinculo, comando);
+export function medirPagina(vinculo, amostra, documento) {
+  return injetar(vinculo, { tipo: "estabilidade", ...amostra }, documento);
+}
+
+export async function lerAba(vinculo, conteudo, anterior, formulario = false, pagina = {}) {
+  const comando = {
+    tipo: "ler", conteudo, formulario, urlEsperada: pagina.url, ate: pagina.ate,
+    campos: pagina.campos, listarCampos: pagina.listarCampos
+  };
+  if (!anterior) return injetar(vinculo, comando, pagina.documento);
   if (!anterior.documento || !Number.isInteger(anterior.numero)) {
     throw new Error("A leitura não pertence mais ao documento atual.");
   }
